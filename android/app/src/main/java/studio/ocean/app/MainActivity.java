@@ -32,8 +32,11 @@ import android.widget.ArrayAdapter;
 import android.widget.AdapterView;
 import android.widget.FrameLayout;
 import android.graphics.Typeface;
+import android.speech.RecognizerIntent;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -59,7 +62,9 @@ public class MainActivity extends AppCompatActivity {
     private FrameLayout contentFrame;
     private ScrollView chatScrollView;
     private LinearLayout chatMessagesLayout;
+    private studio.ocean.app.render.RoboticEyeView roboticEyeView;
     private String selectedModelPreset = "auto";
+    private ActivityResultLauncher<Intent> speechLauncher;
     private static final String[][] SLASH_COMMANDS = {
             {"/providers", "Manage AI providers & Direct Connect"},
             {"/local", "Manage on-device GGUF local models"},
@@ -88,13 +93,36 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        speechLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+            if (result.getResultCode() != RESULT_OK || result.getData() == null) return;
+            java.util.ArrayList<String> matches = result.getData().getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (matches == null || matches.isEmpty()) return;
+            String spoken = matches.get(0);
+            if (spoken == null || spoken.trim().isEmpty()) return;
+            EditText prompt = findViewById(R.id.prompt);
+            if (prompt == null) return;
+            String existing = prompt.getText().toString();
+            String next = existing.isEmpty() ? spoken.trim() : (existing.endsWith(" ") ? existing + spoken.trim() : existing + " " + spoken.trim());
+            prompt.setText(next);
+            prompt.setSelection(prompt.length());
+            prompt.requestFocus();
+        });
         try {
             studio.ocean.app.terminal.PreviousProcessExit.capture(this);
         } catch (Throwable t) {
             android.util.Log.w("MainActivity", "PreviousProcessExit capture failed", t);
         }
         try {
-            getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) { @Override public void handleOnBackPressed() { if (agentControlsOpen) closeAgentControls(); else if (drawerOpen) closeDrawer(); else finish(); }});
+            getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                @Override public void handleOnBackPressed() {
+                    View slashMenu = findViewById(R.id.slash_menu);
+                    if (agentControlsOpen) closeAgentControls();
+                    else if (drawerOpen) closeDrawer();
+                    else if (slashMenu != null && slashMenu.getVisibility() == View.VISIBLE) slashMenu.setVisibility(View.GONE);
+                    else if (contentFrame != null && contentFrame.findViewWithTag("BYOK_VIEW") != null) closeByokPage();
+                    else finish();
+                }
+            });
         } catch (Throwable t) {
             android.util.Log.w("MainActivity", "Back dispatcher callback failed", t);
         }
@@ -113,9 +141,17 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    @Override protected void onPause() {
+        if (roboticEyeView != null) roboticEyeView.onPause();
+        super.onPause();
+    }
+
     @Override protected void onPostResume() {
         super.onPostResume();
         try {
+            if (roboticEyeView != null && roboticEyeView.getVisibility() == View.VISIBLE) {
+                roboticEyeView.onResume();
+            }
             CrashSurvival.showPending(this);
             if (agentControlsOpen) refreshAgentControlsSummary();
             updateTopModelChip();
@@ -275,6 +311,7 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
         EditText eyePrompt = findViewById(R.id.prompt);
         studio.ocean.app.render.RoboticEyeView roboticEye = findViewById(R.id.robotic_eye);
+        roboticEyeView = roboticEye;
         if (eyePrompt != null && roboticEye != null) {
             eyePrompt.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
@@ -319,96 +356,56 @@ public class MainActivity extends AppCompatActivity {
         safeClick(R.id.agent_controls_button, v -> openAgentControls());
         if (backdrop != null) backdrop.setOnClickListener(v -> { if (agentControlsOpen) closeAgentControls(); else closeDrawer(); });
         safeClick(R.id.sidebar_new_chat, v -> newChat());
-        
+
         TextView modelBtn = findViewById(R.id.model_button);
-        if (modelBtn != null) {
-            modelBtn.setOnClickListener(v -> showModelHubChooser());
-        }
+        if (modelBtn != null) modelBtn.setOnClickListener(v -> showModelHubChooser());
         View headerBlock = findViewById(R.id.header_title_block);
         if (headerBlock != null) headerBlock.setOnClickListener(v -> showModelHubChooser());
         safeClick(R.id.history_button, v -> refreshAgentSession());
         safeClick(R.id.new_chat_button, v -> newChat());
-        safeClick(R.id.suggest_card_providers, v -> startActivity(new Intent(this, studio.ocean.app.providers.ProvidersConnectActivity.class)));
-        safeClick(R.id.suggest_card_local, v -> startActivity(new Intent(this, studio.ocean.app.models.local.LocalModelsActivity.class)));
-        safeClick(R.id.suggest_card_browser, v -> startActivity(new Intent(this, studio.ocean.app.browser.secure.SecureBrowserActivity.class)));
-        safeClick(R.id.suggest_card_plan, v -> setStarterPrompt("Plan and execute this task: "));
-        safeClick(R.id.suggest_card_terminal, v -> setStarterPrompt("Use my terminal to "));
-        safeClick(R.id.suggest_card_build, v -> setStarterPrompt("Build or improve "));
+        safeClick(R.id.add_button, v -> showComposerActionsSheet());
+        safeClick(R.id.mic_button, v -> startVoiceInput());
         updateTopModelChip();
         safeClick(R.id.send_button, v -> { if (agentRunner != null && agentRunner.isRunning()) agentRunner.cancel(); else submitAgentPrompt(); });
-        safeClick(R.id.starter_providers, v -> startActivity(new Intent(this, studio.ocean.app.providers.ProvidersConnectActivity.class)));
-        safeClick(R.id.starter_local_models, v -> startActivity(new Intent(this, studio.ocean.app.models.local.LocalModelsActivity.class)));
-        safeClick(R.id.starter_private_browser, v -> startActivity(new Intent(this, studio.ocean.app.browser.secure.SecureBrowserActivity.class)));
-        safeClick(R.id.starter_plan, v -> setStarterPrompt("Plan and execute this task: "));
-        safeClick(R.id.starter_terminal, v -> setStarterPrompt("Use my terminal to "));
-        safeClick(R.id.starter_build, v -> setStarterPrompt("Build or improve "));
-        safeClick(R.id.quick_providers, v -> startActivity(new Intent(this, studio.ocean.app.providers.ProvidersConnectActivity.class)));
-        safeClick(R.id.quick_local, v -> startActivity(new Intent(this, studio.ocean.app.models.local.LocalModelsActivity.class)));
-        safeClick(R.id.quick_browser, v -> startActivity(new Intent(this, studio.ocean.app.browser.secure.SecureBrowserActivity.class)));
-        safeClick(R.id.quick_search, v -> openAgentSearch());
-        safeClick(R.id.quick_files, v -> { closeDrawer(); bindQuickDestination("Files"); });
-        safeClick(R.id.quick_screenshot, v -> setStarterPrompt("Take a screenshot and inspect it"));
-        safeClick(R.id.quick_screen, v -> setStarterPrompt("Inspect my current screen and "));
-        safeClick(R.id.quick_voice, v -> Toast.makeText(this, "Voice input ready", Toast.LENGTH_SHORT).show());
-        safeClick(R.id.quick_more, v -> openAgentControls());
 
         bindGroup(R.id.group_workspace,R.id.workspace_children,R.id.chevron_workspace);
         bindGroup(R.id.group_agents,R.id.agents_children,R.id.chevron_agents);
         bindGroup(R.id.group_tools,R.id.tools_children,R.id.chevron_tools);
         bindGroup(R.id.group_connections,R.id.connections_children,R.id.chevron_connections);
+        View connChevron = findViewById(R.id.chevron_connections);
+        if (connChevron != null) connChevron.setRotation(90f);
         bindDestination(R.id.nav_agent,"OceanStudio");
         bindDestination(R.id.nav_editor,"Editor");
         bindDestination(R.id.nav_files,"Files");
         bindDestination(R.id.nav_preview,"Preview");
         safeClick(R.id.nav_terminal, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.terminal.OceanTerminalActivity.class)); });
         safeClick(R.id.nav_x11, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.render.OceanX11Activity.class)); });
+        safeClick(R.id.nav_playground, v -> { closeDrawer(); startActivity(new Intent(this, PlaygroundActivity.class)); });
         safeClick(R.id.nav_runtime_ports, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.runtime.RuntimePortsActivity.class)); });
         safeClick(R.id.nav_browser, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.browser.BrowserActivity.class)); });
         safeClick(R.id.nav_private_browser, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.browser.secure.SecureBrowserActivity.class)); });
         safeClick(R.id.nav_agent_settings, v -> { closeDrawer(); openAgentControls(); });
-        safeClick(R.id.nav_hub_plugins, v -> { closeDrawer(); startActivity(new Intent(this, PluginCenterActivity.class)); });
         safeClick(R.id.nav_hub_device, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.device.DeviceAccessActivity.class)); });
-        safeClick(R.id.nav_hub_runtime, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.runtime.RuntimePortsActivity.class)); });
-        safeClick(R.id.nav_hub_models, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.providers.ProvidersConnectActivity.class)); });
         safeClick(R.id.nav_crash_diagnostics, v -> { closeDrawer(); startActivity(new Intent(this, CrashDiagnosticsActivity.class)); });
-        safeClick(R.id.nav_plugins, v -> { closeDrawer(); startActivity(new Intent(this, PluginCenterActivity.class)); });
-        
-        // Add Playground + Providers Hub + Local Models + BYOK into sidebar Tools children.
-        LinearLayout toolsChildren = findViewById(R.id.tools_children);
-        if (toolsChildren != null) {
-            TextView playgroundNav = new TextView(this);
-            playgroundNav.setText("Playground");
-            playgroundNav.setTextColor(getColor(R.color.ocean_ink));
-            playgroundNav.setTextSize(14f);
-            playgroundNav.setPadding(dp(24),dp(16),dp(24),dp(16));
-            playgroundNav.setCompoundDrawablesWithIntrinsicBounds(getDrawable(R.drawable.ic_agent), null, null, null);
-            playgroundNav.setCompoundDrawablePadding(dp(12));
-            playgroundNav.setOnClickListener(v -> { closeDrawer(); startActivity(new Intent(this, PlaygroundActivity.class)); });
-            toolsChildren.addView(playgroundNav, 0);
-
-            TextView deviceNav = new TextView(this);
-            deviceNav.setText("Device Access");
-            deviceNav.setTextSize(14);
-            deviceNav.setTextColor(0xFF44464B);
-            deviceNav.setPadding(dp(24),dp(16),dp(24),dp(16));
-            deviceNav.setOnClickListener(v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.device.DeviceAccessActivity.class)); });
-            toolsChildren.addView(deviceNav);
-
-            TextView byokNav = new TextView(this);
-            byokNav.setText("BYOK Custom Endpoint");
-            byokNav.setTextColor(getColor(R.color.ocean_ink));
-            byokNav.setTextSize(14f);
-            byokNav.setPadding((int)(16 * getResources().getDisplayMetrics().density), (int)(10 * getResources().getDisplayMetrics().density), (int)(16 * getResources().getDisplayMetrics().density), (int)(10 * getResources().getDisplayMetrics().density));
-            byokNav.setCompoundDrawablesWithIntrinsicBounds(getDrawable(R.drawable.ic_tools), null, null, null);
-            byokNav.setCompoundDrawablePadding((int)(12 * getResources().getDisplayMetrics().density));
-            byokNav.setOnClickListener(v -> { closeDrawer(); showByokPage(); });
-            toolsChildren.addView(byokNav, 1);
-        }
-
         safeClick(R.id.nav_models, v -> { closeDrawer(); showModelHubChooser(); });
         safeClick(R.id.nav_providers, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.providers.ProvidersConnectActivity.class)); });
         safeClick(R.id.nav_local_models, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.models.local.LocalModelsActivity.class)); });
         safeClick(R.id.nav_plugins, v -> { closeDrawer(); startActivity(new Intent(this, PluginCenterActivity.class)); });
+
+        LinearLayout toolsChildren = findViewById(R.id.tools_children);
+        if (toolsChildren != null) {
+            TextView byokNav = new TextView(this);
+            byokNav.setText("BYOK Custom Endpoint");
+            byokNav.setTextColor(getColor(R.color.ocean_ink));
+            byokNav.setTextSize(14f);
+            byokNav.setGravity(Gravity.CENTER_VERTICAL);
+            byokNav.setMinimumHeight(dp(48));
+            byokNav.setPadding(dp(48), 0, dp(20), 0);
+            byokNav.setCompoundDrawablesWithIntrinsicBounds(getDrawable(R.drawable.ic_tools), null, null, null);
+            byokNav.setCompoundDrawablePadding(dp(14));
+            byokNav.setOnClickListener(v -> { closeDrawer(); showByokPage(); });
+            toolsChildren.addView(byokNav, 1);
+        }
 
         findViewById(R.id.sign_out).setOnClickListener(v -> { developmentSession=false; authState=authClient.configured()?AuthState.CONFIGURED_LOGGED_OUT:AuthState.CONFIGURATION_MISSING; getSharedPreferences(PREFS,MODE_PRIVATE).edit().clear().apply(); showAuth(); });
         TextView versionView = findViewById(R.id.app_version_provenance);
@@ -422,8 +419,14 @@ public class MainActivity extends AppCompatActivity {
             });
         }
         sidebar.post(() -> { int width=Math.min((int)(getResources().getDisplayMetrics().widthPixels*.76f),(int)(360*getResources().getDisplayMetrics().density)); ViewGroup.LayoutParams p=sidebar.getLayoutParams(); p.width=width; sidebar.setLayoutParams(p); sidebar.setTranslationX(-width); });
-        View skeleton=findViewById(R.id.home_skeleton), content=findViewById(R.id.home_content); content.post(() -> { skeleton.animate().alpha(0f).setDuration(220).withEndAction(() -> skeleton.setVisibility(View.GONE)).start(); content.animate().alpha(1f).translationY(0f).setDuration(260).start(); });
-        View recentSkeleton=findViewById(R.id.recent_skeleton); recentSkeleton.post(() -> { recentSkeleton.animate().alpha(0f).setDuration(180).withEndAction(() -> { recentSkeleton.setVisibility(View.GONE); refreshRecentSessions(); }).start(); });
+        View skeleton=findViewById(R.id.home_skeleton), content=findViewById(R.id.home_content);
+        if (skeleton != null && content != null) {
+            content.post(() -> { skeleton.animate().alpha(0f).setDuration(200).withEndAction(() -> skeleton.setVisibility(View.GONE)).start(); content.animate().alpha(1f).translationY(0f).setDuration(240).start(); });
+        }
+        View recentSkeleton=findViewById(R.id.recent_skeleton);
+        if (recentSkeleton != null) {
+            recentSkeleton.post(() -> { recentSkeleton.animate().alpha(0f).setDuration(180).withEndAction(() -> { recentSkeleton.setVisibility(View.GONE); refreshRecentSessions(); }).start(); });
+        }
 
         initChatContainer();
     }
@@ -440,18 +443,118 @@ public class MainActivity extends AppCompatActivity {
 
             chatMessagesLayout = new LinearLayout(this);
             chatMessagesLayout.setOrientation(LinearLayout.VERTICAL);
-            int pad = (int)(16 * getResources().getDisplayMetrics().density);
-            int eyeClearance = (int)(168 * getResources().getDisplayMetrics().density);
-            chatMessagesLayout.setPadding(pad, eyeClearance, pad, pad);
+            int pad = dp(16);
+            chatMessagesLayout.setPadding(pad, dp(12), pad, dp(16));
             chatScrollView.addView(chatMessagesLayout, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             contentFrame.addView(chatScrollView);
         }
     }
 
+    private void setRoboticEyeVisible(boolean visible) {
+        if (roboticEyeView == null) roboticEyeView = findViewById(R.id.robotic_eye);
+        if (roboticEyeView == null) return;
+        if (visible) {
+            roboticEyeView.setVisibility(View.VISIBLE);
+            roboticEyeView.onResume();
+        } else {
+            roboticEyeView.onPause();
+            roboticEyeView.setVisibility(View.GONE);
+        }
+    }
+
+    private void startVoiceInput() {
+        try {
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Ocean");
+            if (intent.resolveActivity(getPackageManager()) != null && speechLauncher != null) {
+                speechLauncher.launch(intent);
+            } else {
+                Toast.makeText(this, "Voice input is not available on this device", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Throwable t) {
+            Toast.makeText(this, "Voice input unavailable", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showComposerActionsSheet() {
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setPadding(dp(20), dp(8), dp(20), dp(16));
+        Dialog[] dialogRef = new Dialog[1];
+
+        LinearLayout optProviders = createHubChooserOption(R.drawable.ic_connections, "AI Providers", "Connect or switch cloud providers");
+        optProviders.setOnClickListener(v -> {
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+            startActivity(new Intent(this, studio.ocean.app.providers.ProvidersConnectActivity.class));
+        });
+        sheet.addView(optProviders);
+
+        LinearLayout optLocal = createHubChooserOption(R.drawable.ic_models, "Local Models", "Run GGUF models on this device");
+        optLocal.setOnClickListener(v -> {
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+            startActivity(new Intent(this, studio.ocean.app.models.local.LocalModelsActivity.class));
+        });
+        sheet.addView(optLocal);
+
+        LinearLayout optTerminal = createHubChooserOption(R.drawable.ic_terminal, "Ocean Terminal", "Open shell and packages");
+        optTerminal.setOnClickListener(v -> {
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+            startActivity(new Intent(this, studio.ocean.app.terminal.OceanTerminalActivity.class));
+        });
+        sheet.addView(optTerminal);
+
+        LinearLayout optBrowser = createHubChooserOption(R.drawable.ic_browser_private_nav, "Private Browser", "Ephemeral web research");
+        optBrowser.setOnClickListener(v -> {
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+            startActivity(new Intent(this, studio.ocean.app.browser.secure.SecureBrowserActivity.class));
+        });
+        sheet.addView(optBrowser);
+
+        LinearLayout optSearch = createHubChooserOption(R.drawable.ic_search, "Search chats & commands", "Filter recent prompts and /commands");
+        optSearch.setOnClickListener(v -> {
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+            openAgentSearch();
+        });
+        sheet.addView(optSearch);
+
+        LinearLayout optSlash = createHubChooserOption(R.drawable.ic_tools, "Slash commands", "Insert / to browse commands and skills");
+        optSlash.setOnClickListener(v -> {
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+            setStarterPrompt("/");
+        });
+        sheet.addView(optSlash);
+
+        dialogRef[0] = OceanModal.create(this)
+                .setTitle("Quick Actions")
+                .setCustomView(sheet)
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void closeByokPage() {
+        if (contentFrame == null) return;
+        View oldByok = contentFrame.findViewWithTag("BYOK_VIEW");
+        if (oldByok != null) contentFrame.removeView(oldByok);
+        boolean hasMessages = chatMessagesLayout != null && chatMessagesLayout.getChildCount() > 0;
+        View home = findViewById(R.id.home_content);
+        if (hasMessages) {
+            if (home != null) home.setVisibility(View.GONE);
+            if (chatScrollView != null) chatScrollView.setVisibility(View.VISIBLE);
+            setRoboticEyeVisible(false);
+        } else {
+            if (chatScrollView != null) chatScrollView.setVisibility(View.GONE);
+            if (home != null) home.setVisibility(View.VISIBLE);
+            setRoboticEyeVisible(true);
+        }
+    }
+
     private void showByokPage() {
         if (contentFrame == null) initChatContainer();
-        findViewById(R.id.home_content).setVisibility(View.GONE);
+        View home = findViewById(R.id.home_content);
+        if (home != null) home.setVisibility(View.GONE);
         if (chatScrollView != null) chatScrollView.setVisibility(View.GONE);
+        setRoboticEyeVisible(false);
 
         View oldByok = contentFrame.findViewWithTag("BYOK_VIEW");
         if (oldByok != null) contentFrame.removeView(oldByok);
@@ -466,8 +569,17 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int)(24 * getResources().getDisplayMetrics().density);
-        layout.setPadding(pad, pad, pad, pad);
+        int pad = dp(24);
+        layout.setPadding(pad, dp(12), pad, pad);
+
+        TextView backBtn = new TextView(this);
+        backBtn.setText("← Back to chat");
+        backBtn.setTextSize(13.5f);
+        backBtn.setTypeface(null, Typeface.BOLD);
+        backBtn.setTextColor(getColor(R.color.ocean_text_secondary));
+        backBtn.setPadding(0, dp(4), 0, dp(14));
+        backBtn.setOnClickListener(v -> closeByokPage());
+        layout.addView(backBtn);
 
         TextView title = new TextView(this);
         title.setText("Models & connections");
@@ -514,7 +626,7 @@ public class MainActivity extends AppCompatActivity {
         modelInput.setText(byokManager.getModel());
         modelInput.setBackgroundResource(R.drawable.composer_background);
         modelInput.setPadding(dp(14),0,dp(14),0);
-        modelInput.setTextSize(15f); modelInput.setSingleLine(true);
+        modelInput.setTextSize(15f);
         layout.addView(modelInput,new LinearLayout.LayoutParams(-1,dp(52)));
         TextView modelHelp = new TextView(this);
         modelHelp.setText("Use the exact model ID from your provider. The provider name (for example, google) is not a model ID.");
@@ -542,8 +654,8 @@ public class MainActivity extends AppCompatActivity {
         keyInput.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         keyInput.setBackgroundResource(R.drawable.composer_background);
         keyInput.setPadding(dp(14),0,dp(14),0);
-        keyInput.setTextSize(14f);
-        keyInput.setTextSize(15f); keyInput.setSingleLine(true);
+        keyInput.setTextSize(15f);
+        keyInput.setSingleLine(true);
         layout.addView(keyInput,new LinearLayout.LayoutParams(-1,dp(52)));
 
         TextView bLabel = new TextView(this);
@@ -558,8 +670,8 @@ public class MainActivity extends AppCompatActivity {
         urlInput.setText(byokManager.getBaseUrl());
         urlInput.setBackgroundResource(R.drawable.composer_background);
         urlInput.setPadding(dp(14),0,dp(14),0);
-        urlInput.setTextSize(14f);
-        urlInput.setTextSize(15f); urlInput.setSingleLine(true);
+        urlInput.setTextSize(15f);
+        urlInput.setSingleLine(true);
         layout.addView(urlInput,new LinearLayout.LayoutParams(-1,dp(52)));
         providerSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
@@ -615,7 +727,7 @@ public class MainActivity extends AppCompatActivity {
             saveBtn.setEnabled(false); providerSpinner.setEnabled(false); modelInput.setEnabled(false); keyInput.setEnabled(false); urlInput.setEnabled(false);
             connectionStatus.setText("Testing connection…");
             agentRunner.testConnection(new OceanAgentRunner.ConnectionCallback(){
-                @Override public void onSuccess(){runOnUiThread(()->{saveBtn.setEnabled(true);providerSpinner.setEnabled(true);modelInput.setEnabled(true);keyInput.setEnabled(true);urlInput.setEnabled(true);modelInput.setText(byokManager.getModel());connectionStatus.setText("Connected · authenticated request succeeded");connectionStatus.setTextColor(0xFF18794E);((TextView)findViewById(R.id.model_button)).setText(byokManager.getModel());updateTopModelChip();});}
+                @Override public void onSuccess(){runOnUiThread(()->{saveBtn.setEnabled(true);providerSpinner.setEnabled(true);modelInput.setEnabled(true);keyInput.setEnabled(true);urlInput.setEnabled(true);modelInput.setText(byokManager.getModel());connectionStatus.setText("Connected · authenticated request succeeded");connectionStatus.setTextColor(0xFF18794E);TextView mb=findViewById(R.id.model_button);if(mb!=null)mb.setText(byokManager.getModel());updateTopModelChip();});}
                 @Override public void onFailure(String error){runOnUiThread(()->{saveBtn.setEnabled(true);providerSpinner.setEnabled(true);modelInput.setEnabled(true);keyInput.setEnabled(true);urlInput.setEnabled(true);connectionStatus.setText("Not connected · "+error);connectionStatus.setTextColor(0xFFB3261E);});}
             });
         });
@@ -635,14 +747,17 @@ public class MainActivity extends AppCompatActivity {
     private void showSlashOptions(String input) {
         LinearLayout menu = findViewById(R.id.slash_menu);
         LinearLayout options = findViewById(R.id.slash_options);
+        View slashScroll = findViewById(R.id.slash_scroll);
         if (menu == null || options == null) return;
-        String query = input.trim().toLowerCase(java.util.Locale.ROOT);
+        String query = input == null ? "" : input.trim().toLowerCase(java.util.Locale.ROOT);
         if (!query.startsWith("/") || query.contains(" ")) {
             menu.setVisibility(View.GONE);
             return;
         }
+        boolean wasHidden = menu.getVisibility() != View.VISIBLE;
         options.removeAllViews();
         java.util.ArrayList<String[]> commands = new java.util.ArrayList<>();
+        java.util.HashSet<String> skillCommands = new java.util.HashSet<>();
         for (String[] command : SLASH_COMMANDS) commands.add(command);
         try {
             JSONArray skills = new OceanAgentHubStore(this).skills();
@@ -650,14 +765,20 @@ public class MainActivity extends AppCompatActivity {
                 JSONObject s = skills.optJSONObject(i);
                 if (s == null) continue;
                 String id = s.optString("id");
+                if (id.isEmpty()) continue;
+                String slash = "/" + id.toLowerCase(java.util.Locale.ROOT);
+                skillCommands.add(slash);
                 commands.add(new String[]{"/" + id, s.optString("description", s.optString("title"))});
             }
         } catch (Exception ignored) {}
         String lastSection = "";
+        int matchCount = 0;
         for (String[] command : commands) {
-            if (!command[0].startsWith(query)) continue;
-            boolean skillEntry = new OceanAgentHubStore(this).findSkillBySlash(command[0]) != null;
-            String section = command[0].equals("/run") || command[0].equals("/terminal") ? "Actions"
+            String cmdLower = command[0].toLowerCase(java.util.Locale.ROOT);
+            if (!cmdLower.startsWith(query)) continue;
+            matchCount++;
+            boolean skillEntry = skillCommands.contains(cmdLower);
+            String section = cmdLower.equals("/run") || cmdLower.equals("/terminal") ? "Actions"
                     : skillEntry ? "Skills" : "Commands";
             if (!section.equals(lastSection)) {
                 lastSection = section;
@@ -665,13 +786,13 @@ public class MainActivity extends AppCompatActivity {
                 header.setText(section);
                 header.setTextSize(11f);
                 header.setTypeface(null, Typeface.BOLD);
-                header.setTextColor(0xFF9CA3AF);
+                header.setTextColor(0xFF8A8A8A);
                 header.setPadding(dp(16), dp(10), dp(12), dp(4));
                 options.addView(header);
             }
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
-            item.setMinimumHeight(dp(48));
+            item.setMinimumHeight(dp(46));
             item.setPadding(dp(16), dp(8), dp(12), dp(8));
             item.setBackgroundResource(R.drawable.nav_item_background);
             TextView title = new TextView(this);
@@ -682,21 +803,34 @@ public class MainActivity extends AppCompatActivity {
             TextView desc = new TextView(this);
             desc.setText(command[1]);
             desc.setTextSize(12f);
-            desc.setTextColor(0xFF6B7280);
+            desc.setTextColor(0xFF666666);
             item.addView(title);
             item.addView(desc);
             item.setOnClickListener(view -> {
                 menu.setVisibility(View.GONE);
                 executeSlashCommand(command[0]);
-                if (!command[0].equals("/run")) {
+                if (!cmdLower.equals("/run")) {
                     EditText prompt = findViewById(R.id.prompt);
                     if (prompt != null && prompt.getText().toString().trim().startsWith("/")) prompt.setText("");
                 }
             });
             options.addView(item);
         }
-        menu.setVisibility(options.getChildCount() == 0 ? View.GONE : View.VISIBLE);
-        if (menu.getVisibility() == View.VISIBLE) menu.animate().alpha(1f).translationY(0f).setDuration(160).start();
+        if (matchCount == 0) {
+            menu.setVisibility(View.GONE);
+            return;
+        }
+        if (slashScroll != null) {
+            ViewGroup.LayoutParams lp = slashScroll.getLayoutParams();
+            lp.height = matchCount > 3 ? dp(196) : ViewGroup.LayoutParams.WRAP_CONTENT;
+            slashScroll.setLayoutParams(lp);
+        }
+        menu.setVisibility(View.VISIBLE);
+        if (wasHidden) {
+            menu.setAlpha(0f);
+            menu.setTranslationY(dp(6));
+            menu.animate().alpha(1f).translationY(0f).setDuration(140).start();
+        }
     }
 
     private boolean executeSlashCommand(String input) {
@@ -788,22 +922,43 @@ public class MainActivity extends AppCompatActivity {
         setStarterPrompt("Use my " + title.toLowerCase(java.util.Locale.ROOT) + " to ");
     }
 
+    private void scrollChatToBottom() {
+        if (chatScrollView == null) return;
+        chatScrollView.post(() -> chatScrollView.fullScroll(ScrollView.FOCUS_DOWN));
+    }
+
+    private void scrollChatIfNearBottom() {
+        if (chatScrollView == null || chatScrollView.getChildCount() == 0) return;
+        View child = chatScrollView.getChildAt(0);
+        int bottomGap = child.getBottom() - (chatScrollView.getHeight() + chatScrollView.getScrollY());
+        if (bottomGap <= dp(120)) {
+            chatScrollView.post(() -> chatScrollView.fullScroll(ScrollView.FOCUS_DOWN));
+        }
+    }
+
     private void submitAgentPrompt() {
         EditText promptInput = findViewById(R.id.prompt);
+        if (promptInput == null || agentRunner == null) return;
         String prompt = promptInput.getText().toString().trim();
         if (prompt.isEmpty()) return;
+        View slashMenu = findViewById(R.id.slash_menu);
+        if (slashMenu != null) slashMenu.setVisibility(View.GONE);
         if (prompt.startsWith("/") && executeSlashCommand(prompt)) {
             promptInput.setText("");
             return;
         }
+        if (contentFrame == null || chatMessagesLayout == null || chatScrollView == null) initChatContainer();
+        if (chatMessagesLayout == null || chatScrollView == null) return;
         CrashSurvival.begin();
         recordRecentChat(prompt);
         promptInput.setText("");
 
-        findViewById(R.id.home_content).setVisibility(View.GONE);
+        View home = findViewById(R.id.home_content);
+        if (home != null) home.setVisibility(View.GONE);
+        setRoboticEyeVisible(false);
         View byok = contentFrame != null ? contentFrame.findViewWithTag("BYOK_VIEW") : null;
         if (byok != null) contentFrame.removeView(byok);
-        if (chatScrollView != null) chatScrollView.setVisibility(View.VISIBLE);
+        chatScrollView.setVisibility(View.VISIBLE);
 
         addUserMessageCard(prompt);
 
@@ -815,7 +970,7 @@ public class MainActivity extends AppCompatActivity {
         OceanToolCard[] currentTool = {null};
         TextView responseView = agentCard.findViewWithTag("RESPONSE_VIEW");
 
-        chatScrollView.post(() -> chatScrollView.fullScroll(ScrollView.FOCUS_DOWN));
+        scrollChatToBottom();
 
         CrashSurvival.mark("CHAT_UI_READY");
         setAgentBusy(true);
@@ -825,6 +980,7 @@ public class MainActivity extends AppCompatActivity {
                 thoughtView.setVisibility(View.VISIBLE);
                 thoughtView.setText(thought);
                 thoughtView.setShimmering(true);
+                scrollChatIfNearBottom();
             }
 
             @Override public void onToolStart(String toolName, String command) {
@@ -834,17 +990,20 @@ public class MainActivity extends AppCompatActivity {
                 toolBox.setVisibility(View.VISIBLE);
                 currentTool[0] = new OceanToolCard(MainActivity.this, toolName, command);
                 toolBox.addView(currentTool[0]);
+                scrollChatIfNearBottom();
             }
             @Override public void onToolOutput(String chunk) {
                 if (currentTool[0] != null) currentTool[0].append(chunk);
             }
             @Override public void onToolComplete(int exitCode) {
                 if (currentTool[0] != null) currentTool[0].complete(exitCode);
+                scrollChatIfNearBottom();
             }
 
             @Override public void onResponse(String response) {
                 CrashSurvival.mark("RENDER_AGENT_RESPONSE");
                 responseView.setVisibility(View.VISIBLE);
+                responseView.setTextColor(getColor(R.color.ocean_text_primary));
                 String safeResponse = response == null ? "Agent completed without a text response." : response;
                 try {
                     responseView.setText(OceanMessageText.render(safeResponse));
@@ -855,18 +1014,19 @@ public class MainActivity extends AppCompatActivity {
                 thoughtView.setShimmering(false);
                 setAgentBusy(false);
                 CrashSurvival.finished();
-                chatScrollView.post(() -> chatScrollView.fullScroll(ScrollView.FOCUS_DOWN));
+                scrollChatToBottom();
             }
 
             @Override public void onError(String error) {
                 CrashSurvival.mark("RENDER_AGENT_ERROR");
                 responseView.setVisibility(View.VISIBLE);
-                responseView.setText(error);
+                responseView.setText(error == null || error.isEmpty() ? "Request failed." : error);
                 thoughtView.setVisibility(View.GONE);
                 thoughtView.setShimmering(false);
                 setAgentBusy(false);
                 CrashSurvival.finished();
-                responseView.setTextColor(0xFFDC2626);
+                responseView.setTextColor(0xFFB3261E);
+                scrollChatToBottom();
             }
         });
     }
@@ -875,19 +1035,21 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setGravity(Gravity.END);
-        int pad = (int)(12 * getResources().getDisplayMetrics().density);
-        row.setPadding(0, pad, 0, pad);
+        int padV = dp(10);
+        row.setPadding(0, padV, 0, padV);
 
         TextView bubble = new TextView(this);
         bubble.setText(text);
         bubble.setTextColor(getColor(R.color.ocean_user_bubble_text));
         bubble.setTextSize(15f);
+        bubble.setTextIsSelectable(true);
+        bubble.setLineSpacing(dp(2), 1f);
         bubble.setBackgroundResource(R.drawable.chat_bubble_user);
-        int bubblePadH = (int)(14 * getResources().getDisplayMetrics().density);
-        int bubblePadV = (int)(10 * getResources().getDisplayMetrics().density);
+        int bubblePadH = dp(14);
+        int bubblePadV = dp(10);
         bubble.setPadding(bubblePadH, bubblePadV, bubblePadH, bubblePadV);
         LinearLayout.LayoutParams bubbleLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bubbleLp.setMarginStart((int)(48 * getResources().getDisplayMetrics().density));
+        bubbleLp.setMarginStart(dp(48));
         row.addView(bubble, bubbleLp);
 
         chatMessagesLayout.addView(row);
@@ -896,69 +1058,115 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout createAgentResponseCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackgroundColor(0xFFFFFFFF);
-        int pad = (int)(14 * getResources().getDisplayMetrics().density);
-        card.setPadding(pad, pad, pad, pad);
+        card.setBackgroundColor(getColor(R.color.ocean_background));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.bottomMargin = dp(12);
+        card.setLayoutParams(cardLp);
+        int pad = dp(8);
+        card.setPadding(dp(2), pad, dp(2), pad);
 
         TextView head = new TextView(this);
-        head.setText("Ocean Agent");
+        head.setText("Ocean");
         head.setTextSize(13f);
         head.setTypeface(null, Typeface.BOLD);
-        head.setTextColor(0xFF62666D);
-        head.setCompoundDrawablesWithIntrinsicBounds(getDrawable(R.drawable.ic_agent), null, null, null);
-        head.setCompoundDrawablePadding(dp(10));
+        head.setTextColor(getColor(R.color.ocean_text_secondary));
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        android.graphics.drawable.Drawable icon = getDrawable(R.drawable.ic_agent);
+        if (icon != null) {
+            icon = icon.mutate();
+            icon.setBounds(0, 0, dp(16), dp(16));
+            head.setCompoundDrawables(icon, null, null, null);
+        }
+        head.setCompoundDrawablePadding(dp(8));
         card.addView(head);
-        addDivider(card, 12);
 
         OceanShimmerTextView thought = new OceanShimmerTextView(this);
         thought.setTag("THOUGHT_VIEW");
-        thought.setTextColor(0xFF6B7280);
-        thought.setTextSize(14f);
-        thought.setPadding(0, 10, 0, 10);
+        thought.setTextColor(getColor(R.color.ocean_text_secondary));
+        thought.setTextSize(13.5f);
+        thought.setPadding(0, dp(8), 0, dp(6));
         thought.setVisibility(View.GONE);
         card.addView(thought);
 
         LinearLayout toolBox = new LinearLayout(this);
         toolBox.setTag("TOOL_BOX");
         toolBox.setOrientation(LinearLayout.VERTICAL);
-        toolBox.setPadding(0, 0, 0, dp(8));
+        toolBox.setPadding(0, dp(6), 0, dp(6));
         toolBox.setVisibility(View.GONE);
-
         card.addView(toolBox);
 
         TextView response = new TextView(this);
         response.setTag("RESPONSE_VIEW");
-        response.setTextColor(0xFF191817);
+        response.setTextColor(getColor(R.color.ocean_text_primary));
         response.setTextSize(15f);
         response.setTextIsSelectable(true);
-        response.setLineSpacing(dp(3), 1f);
-        response.setPadding(0, 10, 0, 0);
+        response.setLineSpacing(dp(3), 1.05f);
+        response.setPadding(0, dp(8), 0, 0);
         response.setVisibility(View.GONE);
         card.addView(response);
 
         return card;
     }
 
-    private void bindGroup(int parentId,int childId,int chevronId) { findViewById(parentId).setOnClickListener(v -> animateAccordion(findViewById(childId),findViewById(chevronId))); }
+    private void bindGroup(int parentId,int childId,int chevronId) {
+        View parent = findViewById(parentId);
+        if (parent != null) parent.setOnClickListener(v -> animateAccordion(findViewById(childId),findViewById(chevronId)));
+    }
     private void animateAccordion(View children,View chevron) {
+        if (children == null || chevron == null) return;
         boolean expand=children.getVisibility()!=View.VISIBLE; int start=expand?0:children.getHeight();
         if(expand){children.setVisibility(View.VISIBLE); children.measure(View.MeasureSpec.makeMeasureSpec(((View)children.getParent()).getWidth(),View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));}
         int end=expand?children.getMeasuredHeight():0; children.setAlpha(expand?0f:1f); ValueAnimator height=ValueAnimator.ofInt(start,end); height.setDuration(220); height.setInterpolator(new DecelerateInterpolator()); height.addUpdateListener(a -> {ViewGroup.LayoutParams p=children.getLayoutParams();p.height=(int)a.getAnimatedValue();children.setLayoutParams(p);children.setAlpha(expand?a.getAnimatedFraction():1f-a.getAnimatedFraction());}); height.addListener(new AnimatorListenerAdapter(){@Override public void onAnimationEnd(Animator a){if(!expand)children.setVisibility(View.GONE);ViewGroup.LayoutParams p=children.getLayoutParams();p.height=expand?ViewGroup.LayoutParams.WRAP_CONTENT:0;children.setLayoutParams(p);}}); height.start(); chevron.animate().rotation(expand?90f:0f).setDuration(200).start();
     }
-    private void bindDestination(int id,String title) { findViewById(id).setOnClickListener(v -> { closeDrawer(); View content=findViewById(R.id.home_content); content.animate().alpha(0f).translationY(6f).setDuration(120).withEndAction(() -> { TextView heading=findViewById(R.id.empty_title), message=findViewById(R.id.empty_message); TextView st=findViewById(R.id.screen_title); if (st != null) st.setText(title); if(title.equals("OceanStudio")){ heading.setText(R.string.build_question); message.setText(R.string.build_subtitle); } else { heading.setText(title); message.setText(getString(R.string.destination_unavailable,title)); } content.setTranslationY(6f); content.animate().alpha(1f).translationY(0f).setDuration(190).start(); }).start(); }); }
+    private void bindDestination(int id,String title) {
+        View v = findViewById(id);
+        if (v == null) return;
+        v.setOnClickListener(click -> {
+            closeDrawer();
+            View content = findViewById(R.id.home_content);
+            if (content == null) return;
+            if (chatScrollView != null) chatScrollView.setVisibility(View.GONE);
+            if (contentFrame != null) { View byok = contentFrame.findViewWithTag("BYOK_VIEW"); if (byok != null) contentFrame.removeView(byok); }
+            content.setVisibility(View.VISIBLE);
+            setRoboticEyeVisible(title.equals("OceanStudio"));
+            content.animate().alpha(0f).translationY(6f).setDuration(120).withEndAction(() -> {
+                TextView heading=findViewById(R.id.empty_title), message=findViewById(R.id.empty_message);
+                TextView st=findViewById(R.id.screen_title); if (st != null) st.setText(title);
+                if (heading != null && message != null) {
+                    if(title.equals("OceanStudio")){ heading.setText(R.string.build_question); message.setText(R.string.build_subtitle); }
+                    else { heading.setText(title); message.setText(getString(R.string.destination_unavailable,title)); }
+                }
+                content.setTranslationY(6f); content.animate().alpha(1f).translationY(0f).setDuration(190).start();
+            }).start();
+        });
+    }
     private void newChat() {
-        if (agentRunner.isRunning()) { Toast.makeText(this, "Stop the current request before starting a new chat", Toast.LENGTH_SHORT).show(); return; }
+        if (agentRunner != null && agentRunner.isRunning()) { Toast.makeText(this, "Stop the current request before starting a new chat", Toast.LENGTH_SHORT).show(); return; }
         if (drawerOpen) closeDrawer();
-        agentRunner.resetConversation();
+        View slashMenu = findViewById(R.id.slash_menu);
+        if (slashMenu != null) slashMenu.setVisibility(View.GONE);
+        if (agentRunner != null) agentRunner.resetConversation();
         if (chatMessagesLayout != null) chatMessagesLayout.removeAllViews();
-        if (chatScrollView != null) chatScrollView.setVisibility(View.GONE);
+        if (chatScrollView != null) {
+            chatScrollView.scrollTo(0, 0);
+            chatScrollView.setVisibility(View.GONE);
+        }
         if (contentFrame != null) { View byok = contentFrame.findViewWithTag("BYOK_VIEW"); if (byok != null) contentFrame.removeView(byok); }
-        findViewById(R.id.home_content).setVisibility(View.VISIBLE);
-        ((EditText)findViewById(R.id.prompt)).setText("");
+        View home = findViewById(R.id.home_content);
+        if (home != null) {
+            home.setAlpha(1f);
+            home.setVisibility(View.VISIBLE);
+        }
+        setRoboticEyeVisible(true);
+        EditText prompt = findViewById(R.id.prompt);
+        if (prompt != null) prompt.setText("");
         TextView st = findViewById(R.id.screen_title);
         if (st != null) st.setText(R.string.app_name);
-        ((TextView)findViewById(R.id.empty_title)).setText(R.string.build_question);
-        ((TextView)findViewById(R.id.empty_message)).setText(R.string.build_subtitle);
+        TextView emptyTitle = findViewById(R.id.empty_title);
+        if (emptyTitle != null) emptyTitle.setText(R.string.build_question);
+        TextView emptyMsg = findViewById(R.id.empty_message);
+        if (emptyMsg != null) emptyMsg.setText(R.string.build_subtitle);
     }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
@@ -1020,21 +1228,7 @@ public class MainActivity extends AppCompatActivity {
     private void showModelHubChooser() {
         LinearLayout sheet = new LinearLayout(this);
         sheet.setOrientation(LinearLayout.VERTICAL);
-        sheet.setPadding(dp(20), dp(12), dp(20), dp(24));
-
-        TextView title = new TextView(this);
-        title.setText("AI Models & Providers");
-        title.setTextColor(getColor(R.color.ocean_text_primary));
-        title.setTextSize(18f);
-        title.setTypeface(null, Typeface.BOLD);
-        sheet.addView(title);
-
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Select how you want OceanStudio to run inference.");
-        subtitle.setTextColor(getColor(R.color.ocean_text_secondary));
-        subtitle.setTextSize(13f);
-        subtitle.setPadding(0, dp(4), 0, dp(16));
-        sheet.addView(subtitle);
+        sheet.setPadding(dp(20), dp(4), dp(20), dp(16));
 
         Dialog[] dialogRef = new Dialog[1];
 
@@ -1104,7 +1298,8 @@ public class MainActivity extends AppCompatActivity {
         }
 
         dialogRef[0] = OceanModal.create(this)
-                .setTitle("AI Models & Inference")
+                .setTitle("AI Models & Providers")
+                .setExplanation("Select how you want OceanStudio to run inference.")
                 .setCustomView(sheet)
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -1119,7 +1314,7 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "Stop the current request before refreshing", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (agentRunner != null) agentRunner.resetConversation();
+        newChat();
         refreshAgentControlsSummary();
         Toast.makeText(this, "Agent session refreshed", Toast.LENGTH_SHORT).show();
     }
@@ -1128,24 +1323,29 @@ public class MainActivity extends AppCompatActivity {
         TextView sub = findViewById(R.id.top_model_chip);
         TextView modelBtn = findViewById(R.id.model_button);
 
-        // Check on-device local model first
+        // Mirror OceanAgentRunner routing: honor explicit local override first.
         try {
-            studio.ocean.app.models.local.LocalModel local = studio.ocean.app.models.local.LocalModelManager.getInstance(this).getConnectedModel();
-            if (local != null) {
-                String text = "Local · " + local.displayName;
-                if (sub != null) sub.setText(text);
-                if (modelBtn != null) modelBtn.setText(local.displayName);
-                return;
+            studio.ocean.app.models.local.LocalModelManager lmm = studio.ocean.app.models.local.LocalModelManager.getInstance(this);
+            if (lmm.isLocalOverrideEnabled()) {
+                studio.ocean.app.models.local.LocalModel local = lmm.getConnectedModel();
+                if (local != null) {
+                    if (sub != null) sub.setText("Local · " + local.displayName);
+                    if (modelBtn != null) modelBtn.setText(local.displayName);
+                    return;
+                }
             }
         } catch (Throwable ignored) {}
 
-        // Check Provider Hub connections
+        // Use SmartRouter over verified CONNECTED provider connections only.
         try {
             java.util.List<studio.ocean.app.providers.model.ProviderConnection> conns = new studio.ocean.app.providers.state.ProviderConnectionStore(this).listAll();
-            if (conns != null && !conns.isEmpty()) {
-                studio.ocean.app.providers.model.ProviderConnection active = conns.get(0);
-                String title = active.displayAccount != null && !active.displayAccount.isEmpty() ? active.displayAccount : active.providerId;
-                String modelStr = active.selectedModel != null && !active.selectedModel.isEmpty() ? active.selectedModel : title;
+            studio.ocean.app.providers.router.SmartRouter.RouteDecision decision =
+                    new studio.ocean.app.providers.router.SmartRouter().selectRoute(conns, false, false, true);
+            if (decision != null) {
+                studio.ocean.app.providers.model.ProviderConnection active = decision.connection;
+                String modelStr = decision.selectedModel != null && !decision.selectedModel.isEmpty()
+                        ? decision.selectedModel
+                        : (active.displayAccount != null && !active.displayAccount.isEmpty() ? active.displayAccount : active.providerId);
                 if (sub != null) sub.setText((active.strategy == studio.ocean.app.providers.model.AuthStrategy.LOCAL ? "Local · " : "Cloud · ") + modelStr);
                 if (modelBtn != null) modelBtn.setText(modelStr);
                 return;
@@ -1164,7 +1364,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         // Default: Not configured
-        if (sub != null) sub.setText("Auto · Connect Provider");
+        if (sub != null) sub.setText("Connect Provider");
         if (modelBtn != null) modelBtn.setText("Providers");
     }
 
@@ -1227,30 +1427,121 @@ public class MainActivity extends AppCompatActivity {
         button.setContentDescription(busy ? "Stop request" : getString(R.string.send));
     }
     @Override protected void onDestroy() {
+        loadingGeneration++;
+        uiHandler.removeCallbacksAndMessages(null);
+        if (roboticEyeView != null) {
+            try {
+                roboticEyeView.onPause();
+                roboticEyeView.destroy();
+            } catch (Throwable ignored) {}
+            roboticEyeView = null;
+        }
         if (agentRunner != null) agentRunner.cancel();
         super.onDestroy();
     }
 
-    private void openDrawer() { if(drawerOpen)return; drawerOpen=true; sidebar.setVisibility(View.VISIBLE); backdrop.setAlpha(0f); backdrop.setVisibility(View.VISIBLE); backdrop.animate().alpha(1f).setDuration(190).start(); sidebar.animate().translationX(0f).setDuration(270).setInterpolator(new DecelerateInterpolator()).start(); findViewById(R.id.main_content).animate().translationX(sidebar.getWidth()*.08f).setDuration(270).start(); }
-    private void closeDrawer() { if(!drawerOpen)return; drawerOpen=false; backdrop.animate().alpha(0f).setDuration(180).withEndAction(() -> backdrop.setVisibility(View.GONE)).start(); sidebar.animate().translationX(-sidebar.getWidth()).setDuration(240).setInterpolator(new DecelerateInterpolator()).setListener(new AnimatorListenerAdapter(){@Override public void onAnimationEnd(Animator a){sidebar.setVisibility(View.GONE); sidebar.animate().setListener(null);}}).start(); findViewById(R.id.main_content).animate().translationX(0f).setDuration(240).start(); }
+    private void openDrawer() {
+        if (drawerOpen || sidebar == null || backdrop == null) return;
+        drawerOpen = true;
+        sidebar.animate().setListener(null).cancel();
+        backdrop.animate().setListener(null).cancel();
+        sidebar.setVisibility(View.VISIBLE);
+        backdrop.setAlpha(0f);
+        backdrop.setVisibility(View.VISIBLE);
+        backdrop.animate().alpha(1f).setDuration(190).start();
+        sidebar.animate().translationX(0f).setDuration(260).setInterpolator(new DecelerateInterpolator()).start();
+        View main = findViewById(R.id.main_content);
+        if (main != null) main.animate().translationX(sidebar.getWidth() * 0.08f).setDuration(260).start();
+    }
+
+    private void closeDrawer() {
+        if (!drawerOpen || sidebar == null || backdrop == null) return;
+        drawerOpen = false;
+        sidebar.animate().setListener(null).cancel();
+        backdrop.animate().setListener(null).cancel();
+        backdrop.animate().alpha(0f).setDuration(180).withEndAction(() -> {
+            if (!drawerOpen && !agentControlsOpen) backdrop.setVisibility(View.GONE);
+        }).start();
+        sidebar.animate().translationX(-sidebar.getWidth()).setDuration(220).setInterpolator(new DecelerateInterpolator())
+                .setListener(new AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(Animator a) {
+                        if (!drawerOpen) sidebar.setVisibility(View.GONE);
+                        sidebar.animate().setListener(null);
+                    }
+                }).start();
+        View main = findViewById(R.id.main_content);
+        if (main != null) main.animate().translationX(0f).setDuration(220).start();
+    }
 
     private void openAgentSearch() {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+
         final EditText query = new EditText(this);
-        query.setHint("Search tools and past conversations");
+        query.setHint("Filter recent prompts and /commands");
         query.setSingleLine(true);
         query.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0);
         query.setCompoundDrawablePadding(dp(10));
-        query.setPadding(dp(16), 0, dp(16), 0);
+        query.setPadding(dp(14), dp(10), dp(14), dp(10));
         query.setBackgroundResource(R.drawable.composer_background);
-        OceanModal.create(this)
-                .setTitle("Search OceanStudio")
-                .setExplanation("Search tools, files, and conversation history.")
-                .setCustomView(query)
-                .setPositiveButton("Search", v -> {
-                    String term = query.getText().toString().trim();
-                    if (!term.isEmpty()) Toast.makeText(this, "Search ready · " + term, Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Cancel", null)
+        container.addView(query, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        results.setPadding(0, dp(10), 0, 0);
+        container.addView(results, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Dialog[] dialogRef = new Dialog[1];
+        Runnable renderResults = () -> {
+            results.removeAllViews();
+            String term = query.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            int shown = 0;
+            try {
+                JSONArray recents = new JSONArray(getSharedPreferences(RECENT_PREFS, MODE_PRIVATE).getString(RECENT_KEY, "[]"));
+                for (int i = 0; i < recents.length() && shown < 8; i++) {
+                    String title = recents.optString(i, "");
+                    if (title.isEmpty() || (!term.isEmpty() && !title.toLowerCase(java.util.Locale.ROOT).contains(term))) continue;
+                    LinearLayout row = createHubChooserOption(R.drawable.ic_agent, title, "Recent prompt");
+                    row.setOnClickListener(v -> {
+                        if (dialogRef[0] != null) dialogRef[0].dismiss();
+                        setStarterPrompt(title);
+                    });
+                    results.addView(row);
+                    shown++;
+                }
+            } catch (Exception ignored) {}
+            for (String[] cmd : SLASH_COMMANDS) {
+                if (shown >= 12) break;
+                if (!term.isEmpty() && !cmd[0].toLowerCase(java.util.Locale.ROOT).contains(term)
+                        && !cmd[1].toLowerCase(java.util.Locale.ROOT).contains(term)) continue;
+                LinearLayout row = createHubChooserOption(R.drawable.ic_tools, cmd[0], cmd[1]);
+                row.setOnClickListener(v -> {
+                    if (dialogRef[0] != null) dialogRef[0].dismiss();
+                    if (!executeSlashCommand(cmd[0])) setStarterPrompt(cmd[0] + " ");
+                });
+                results.addView(row);
+                shown++;
+            }
+            if (shown == 0) {
+                TextView empty = new TextView(this);
+                empty.setText("No matching prompts or commands.");
+                empty.setTextSize(13f);
+                empty.setTextColor(getColor(R.color.ocean_text_secondary));
+                empty.setPadding(dp(4), dp(8), dp(4), dp(8));
+                results.addView(empty);
+            }
+        };
+        query.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { renderResults.run(); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        renderResults.run();
+
+        dialogRef[0] = OceanModal.create(this)
+                .setTitle("Search")
+                .setCustomView(container)
+                .setNegativeButton("Close", null)
                 .show();
     }
 
@@ -1259,17 +1550,23 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openAgentControls(String tab) {
+        if (agentControlsDrawer == null || backdrop == null) return;
         if (agentControlsOpen) {
             if (agentControlsPanel != null && tab != null) agentControlsPanel.showTab(tab);
             return;
         }
         if (drawerOpen) closeDrawer();
-        agentControlsOpen=true;
+        agentControlsOpen = true;
+        agentControlsDrawer.animate().setListener(null).cancel();
+        backdrop.animate().setListener(null).cancel();
         refreshAgentControlsSummary();
         if (agentControlsPanel != null && tab != null) agentControlsPanel.showTab(tab);
         agentControlsDrawer.setVisibility(View.VISIBLE);
-        backdrop.setAlpha(0f); backdrop.setVisibility(View.VISIBLE); backdrop.animate().alpha(1f).setDuration(160).start();
+        backdrop.setAlpha(0f);
+        backdrop.setVisibility(View.VISIBLE);
+        backdrop.animate().alpha(1f).setDuration(160).start();
         agentControlsDrawer.post(() -> {
+            if (!agentControlsOpen) return;
             int screenWidth = getResources().getDisplayMetrics().widthPixels;
             int width = Math.min((int)(screenWidth * 0.86f), dp(400));
             ViewGroup.LayoutParams p = agentControlsDrawer.getLayoutParams();
@@ -1281,11 +1578,20 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void closeAgentControls() {
-        if(!agentControlsOpen)return;
-        agentControlsOpen=false;
-        backdrop.animate().alpha(0f).setDuration(160).withEndAction(() -> { if(!drawerOpen) backdrop.setVisibility(View.GONE); }).start();
+        if (!agentControlsOpen || agentControlsDrawer == null || backdrop == null) return;
+        agentControlsOpen = false;
+        agentControlsDrawer.animate().setListener(null).cancel();
+        backdrop.animate().setListener(null).cancel();
+        backdrop.animate().alpha(0f).setDuration(160).withEndAction(() -> {
+            if (!drawerOpen && !agentControlsOpen) backdrop.setVisibility(View.GONE);
+        }).start();
         agentControlsDrawer.animate().translationX(agentControlsDrawer.getWidth()).setDuration(220).setInterpolator(new DecelerateInterpolator())
-                .setListener(new AnimatorListenerAdapter(){@Override public void onAnimationEnd(Animator a){agentControlsDrawer.setVisibility(View.GONE);agentControlsDrawer.animate().setListener(null);}}).start();
+                .setListener(new AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(Animator a) {
+                        if (!agentControlsOpen) agentControlsDrawer.setVisibility(View.GONE);
+                        agentControlsDrawer.animate().setListener(null);
+                    }
+                }).start();
     }
 
     private void refreshAgentControlsSummary() {

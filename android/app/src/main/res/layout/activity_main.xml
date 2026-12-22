@@ -21,80 +21,31 @@
             android:layout_width="match_parent"
             android:layout_height="120dp"
             android:layout_gravity="top|center_horizontal"
-            android:layout_marginTop="0dp"
+            android:layout_marginTop="24dp"
             android:elevation="0dp"
             android:clickable="false"
             android:contentDescription="Animated robotic eye"
             android:focusable="false"
             android:importantForAccessibility="no"
-            android:alpha="0.85" />
+            android:alpha="0.9" />
         <LinearLayout android:id="@+id/home_skeleton" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@android:color/transparent" android:gravity="center" android:orientation="vertical" android:padding="32dp">
             <View android:layout_width="48dp" android:layout_height="48dp" android:background="@drawable/skeleton_background" />
             <View android:layout_width="210dp" android:layout_height="22dp" android:layout_marginTop="24dp" android:background="@drawable/skeleton_background" />
             <View android:layout_width="260dp" android:layout_height="14dp" android:layout_marginTop="12dp" android:background="@drawable/skeleton_background" />
         </LinearLayout>
         <ScrollView android:id="@+id/home_content" android:layout_width="match_parent" android:layout_height="match_parent" android:alpha="0" android:background="@android:color/transparent" android:fillViewport="true" android:clipToPadding="false" android:scrollbars="none">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingHorizontal="@dimen/ocean_spacing_screen_horizontal" android:paddingTop="24dp" android:paddingBottom="24dp">
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="start" android:letterSpacing="0.06" android:text="YOUR AGENT, READY" android:textColor="@color/ocean_text_tertiary" android:textSize="@dimen/ocean_text_section_label" android:textStyle="bold"/>
-                <TextView android:id="@+id/empty_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:fontFamily="serif" android:gravity="start" android:lineSpacingExtra="-2dp" android:text="How can Ocean help you today?" android:textColor="@color/ocean_text_primary" android:textSize="@dimen/ocean_text_hero" android:textStyle="bold"/>
-                <TextView android:id="@+id/empty_message" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:gravity="start" android:text="@string/build_subtitle" android:textColor="@color/ocean_text_secondary" android:textSize="14sp"/>
-                <HorizontalScrollView android:id="@+id/suggestion_carousel" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="18dp" android:clipToPadding="false" android:paddingEnd="8dp" android:scrollbars="none">
-                    <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal">
-                        <TextView android:id="@+id/suggest_card_providers" style="@style/OceanSuggestionCard" android:text="Connect AI Providers · OpenAI, Gemini, Antigravity, Claude, Kimi" />
-                        <TextView android:id="@+id/suggest_card_local" style="@style/OceanSuggestionCard" android:text="On-Device Local Models · Run Qwen, SmolLM2, Llama 3.2 offline" />
-                        <TextView android:id="@+id/suggest_card_browser" style="@style/OceanSuggestionCard" android:text="Private Browser · Ephemeral web research with privacy shields" />
-                        <TextView android:id="@+id/suggest_card_plan" style="@style/OceanSuggestionCard" android:text="Plan and execute a task with tools and terminal access" />
-                        <TextView android:id="@+id/suggest_card_terminal" style="@style/OceanSuggestionCard" android:text="Work inside my terminal — packages, git, and scripts" />
-                        <TextView android:id="@+id/suggest_card_build" style="@style/OceanSuggestionCard" android:text="Build or improve something in my workspace" />
-                    </LinearLayout>
-                </HorizontalScrollView>
-                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="20dp" android:orientation="vertical">
-                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingBottom="10dp" android:text="A good place to begin" android:textColor="@color/ocean_text_secondary" android:textSize="14sp" android:textStyle="bold"/>
-                    <LinearLayout android:id="@+id/starter_providers" android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:orientation="horizontal" android:background="?attr/selectableItemBackground" android:paddingHorizontal="4dp">
-                        <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_connections" app:tint="@color/ocean_ink_100" android:contentDescription="@null" />
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="14dp" android:text="AI Providers &amp; Direct Connect" android:textColor="@color/ocean_text_primary" android:textSize="14sp" android:textStyle="bold"/>
-                        <ImageView android:layout_width="16dp" android:layout_height="16dp" android:src="@drawable/ic_chevron" app:tint="@color/ocean_text_tertiary" android:contentDescription="@null"/>
-                    </LinearLayout>
-                    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/ocean_line"/>
-                    <LinearLayout android:id="@+id/starter_local_models" android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:orientation="horizontal" android:background="?attr/selectableItemBackground" android:paddingHorizontal="4dp">
-                        <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_models" app:tint="@color/ocean_ink_100" android:contentDescription="@null" />
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="14dp" android:text="On-Device Local Models (GGUF)" android:textColor="@color/ocean_text_primary" android:textSize="14sp" android:textStyle="bold"/>
-                        <ImageView android:layout_width="16dp" android:layout_height="16dp" android:src="@drawable/ic_chevron" app:tint="@color/ocean_text_tertiary" android:contentDescription="@null"/>
-                    </LinearLayout>
-                    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/ocean_line"/>
-                    <LinearLayout android:id="@+id/starter_private_browser" android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:orientation="horizontal" android:background="?attr/selectableItemBackground" android:paddingHorizontal="4dp">
-                        <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_browser_private_nav" app:tint="@color/ocean_ink_100" android:contentDescription="@null" />
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="14dp" android:text="Secure Private Browser" android:textColor="@color/ocean_text_primary" android:textSize="14sp" android:textStyle="bold"/>
-                        <ImageView android:layout_width="16dp" android:layout_height="16dp" android:src="@drawable/ic_chevron" app:tint="@color/ocean_text_tertiary" android:contentDescription="@null"/>
-                    </LinearLayout>
-                    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/ocean_line"/>
-                    <LinearLayout android:id="@+id/starter_plan" android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:orientation="horizontal" android:background="?attr/selectableItemBackground" android:paddingHorizontal="4dp">
-                        <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_agent" app:tint="@color/ocean_ink_100" android:contentDescription="@null" />
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="14dp" android:text="Plan and execute a task" android:textColor="@color/ocean_text_primary" android:textSize="14sp"/>
-                        <ImageView android:layout_width="16dp" android:layout_height="16dp" android:src="@drawable/ic_chevron" app:tint="@color/ocean_text_tertiary" android:contentDescription="@null"/>
-                    </LinearLayout>
-                    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/ocean_line"/>
-                    <LinearLayout android:id="@+id/starter_terminal" android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:orientation="horizontal" android:background="?attr/selectableItemBackground" android:paddingHorizontal="4dp">
-                        <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_terminal" app:tint="@color/ocean_ink_100" android:contentDescription="@null" />
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="14dp" android:text="Work inside my terminal" android:textColor="@color/ocean_text_primary" android:textSize="14sp"/>
-                        <ImageView android:layout_width="16dp" android:layout_height="16dp" android:src="@drawable/ic_chevron" app:tint="@color/ocean_text_tertiary" android:contentDescription="@null"/>
-                    </LinearLayout>
-                    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/ocean_line"/>
-                    <LinearLayout android:id="@+id/starter_build" android:layout_width="match_parent" android:layout_height="52dp" android:gravity="center_vertical" android:orientation="horizontal" android:background="?attr/selectableItemBackground" android:paddingHorizontal="4dp">
-                        <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_tools" app:tint="@color/ocean_ink_100" android:contentDescription="@null" />
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="14dp" android:text="Build or improve something" android:textColor="@color/ocean_text_primary" android:textSize="14sp"/>
-                        <ImageView android:layout_width="16dp" android:layout_height="16dp" android:src="@drawable/ic_chevron" app:tint="@color/ocean_text_tertiary" android:contentDescription="@null"/>
-                    </LinearLayout>
-                </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:orientation="vertical" android:paddingHorizontal="24dp" android:paddingTop="148dp" android:paddingBottom="40dp">
+                <TextView android:id="@+id/empty_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:fontFamily="serif" android:gravity="center" android:lineSpacingExtra="0dp" android:text="@string/build_question" android:textColor="@color/ocean_text_primary" android:textSize="28sp" android:textStyle="bold"/>
+                <TextView android:id="@+id/empty_message" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:gravity="center" android:lineSpacingExtra="2dp" android:text="@string/build_subtitle" android:textColor="@color/ocean_text_secondary" android:textSize="14sp"/>
             </LinearLayout>
         </ScrollView>
         </FrameLayout>
 
-        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingBottom="10dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingTop="4dp" android:paddingBottom="10dp">
             <LinearLayout android:id="@+id/slash_menu" android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginHorizontal="14dp" android:layout_marginBottom="5dp" android:background="@drawable/composer_background"
-                android:elevation="10dp" android:orientation="vertical" android:paddingVertical="6dp" android:visibility="gone">
-                <ScrollView android:layout_width="match_parent" android:layout_height="196dp" android:fillViewport="false" android:scrollbars="none">
+                android:layout_marginHorizontal="14dp" android:layout_marginBottom="6dp" android:background="@drawable/composer_background"
+                android:elevation="10dp" android:orientation="vertical" android:paddingVertical="4dp" android:visibility="gone">
+                <ScrollView android:id="@+id/slash_scroll" android:layout_width="match_parent" android:layout_height="wrap_content" android:fillViewport="false" android:scrollbars="none">
                     <LinearLayout android:id="@+id/slash_options" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
                 </ScrollView>
             </LinearLayout>
@@ -103,25 +54,12 @@
             </HorizontalScrollView>
             <LinearLayout android:id="@+id/composer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="14dp" android:background="@drawable/composer_pill_background" android:gravity="center_vertical" android:minHeight="@dimen/ocean_composer_min_height" android:orientation="horizontal" android:paddingHorizontal="6dp" android:paddingVertical="6dp">
                 <ImageButton android:id="@+id/add_button" style="@style/OceanSmallIconButton" android:contentDescription="@string/add_attachment" android:src="@drawable/ic_add"/>
-                <EditText android:id="@+id/prompt" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:background="@null" android:gravity="center_vertical|start" android:hint="Message Ocean…" android:inputType="textCapSentences|textMultiLine" android:maxLines="4" android:minHeight="44dp" android:paddingHorizontal="8dp" android:paddingVertical="10dp" android:textColor="@color/ocean_text_primary" android:textColorHint="@color/ocean_text_secondary" android:textSize="16sp"/>
-                <TextView android:id="@+id/model_button" android:layout_width="wrap_content" android:layout_height="32dp" android:background="@drawable/model_chip_background" android:ellipsize="end" android:gravity="center" android:maxWidth="130dp" android:paddingHorizontal="10dp" android:singleLine="true" android:text="Providers" android:textColor="@color/ocean_text_primary" android:textSize="12sp" android:textStyle="bold" android:visibility="visible"/>
+                <EditText android:id="@+id/prompt" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:background="@null" android:gravity="center_vertical|start" android:hint="Message Ocean…" android:inputType="textCapSentences|textMultiLine" android:maxLines="5" android:minHeight="44dp" android:paddingHorizontal="8dp" android:paddingVertical="10dp" android:textColor="@color/ocean_text_primary" android:textColorHint="@color/ocean_text_secondary" android:textSize="16sp"/>
+                <TextView android:id="@+id/model_button" android:layout_width="wrap_content" android:layout_height="32dp" android:background="@drawable/model_chip_background" android:ellipsize="end" android:gravity="center" android:maxWidth="130dp" android:paddingHorizontal="10dp" android:singleLine="true" android:text="Providers" android:textColor="@color/ocean_text_primary" android:textSize="12sp" android:textStyle="bold" android:visibility="gone"/>
                 <ImageButton android:id="@+id/mic_button" style="@style/OceanSmallIconButton" android:contentDescription="@string/voice" android:src="@drawable/ic_mic"/>
                 <ImageButton android:id="@+id/send_button" style="@style/OceanSendButton" android:layout_marginStart="4dp" android:contentDescription="@string/send" android:src="@drawable/ic_send"/>
             </LinearLayout>
-            <HorizontalScrollView android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="7dp" android:clipToPadding="false" android:scrollbars="none" android:paddingStart="14dp">
-                <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent" android:gravity="center_vertical" android:orientation="horizontal">
-                    <TextView android:id="@+id/quick_providers" style="@style/OceanUtilityChip" android:drawableStart="@drawable/ic_connections" android:text="Providers"/>
-                    <TextView android:id="@+id/quick_local" style="@style/OceanUtilityChip" android:drawableStart="@drawable/ic_models" android:text="Local AI"/>
-                    <TextView android:id="@+id/quick_browser" style="@style/OceanUtilityChip" android:drawableStart="@drawable/ic_browser_private_nav" android:text="Private Web"/>
-                    <TextView android:id="@+id/quick_search" style="@style/OceanUtilityChip" android:drawableStart="@drawable/ic_search" android:text="Search"/>
-                    <TextView android:id="@+id/quick_files" style="@style/OceanUtilityChip" android:drawableStart="@drawable/ic_files" android:text="Files"/>
-                    <TextView android:id="@+id/quick_screenshot" style="@style/OceanUtilityChip" android:drawableStart="@drawable/ic_agent" android:text="Screenshot"/>
-                    <TextView android:id="@+id/quick_screen" style="@style/OceanUtilityChip" android:drawableStart="@drawable/ic_preview" android:text="Screen"/>
-                    <TextView android:id="@+id/quick_voice" style="@style/OceanUtilityChip" android:drawableStart="@drawable/ic_mic" android:text="Voice"/>
-                    <TextView android:id="@+id/quick_more" style="@style/OceanUtilityChip" android:text="•••"/>
-                </LinearLayout>
-            </HorizontalScrollView>
-            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:paddingTop="4dp" android:text="Ocean can make mistakes. Check important details." android:textColor="@color/ocean_text_tertiary" android:textSize="10sp"/>
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:paddingTop="6dp" android:text="Ocean can make mistakes. Check important details." android:textColor="@color/ocean_text_tertiary" android:textSize="10.5sp"/>
         </LinearLayout>
     </LinearLayout>
 
@@ -155,16 +93,14 @@
                 <LinearLayout android:id="@+id/agents_children" style="@style/OceanNavChildren">
                     <TextView android:id="@+id/nav_agent" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_agent" android:text="@string/agent" />
                     <TextView android:id="@+id/nav_agent_settings" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_models" android:text="@string/agent_studio" />
-                    <TextView style="@style/OceanNavChild" android:drawableStart="@drawable/ic_tools" android:text="@string/workflows" />
                 </LinearLayout>
                 <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginHorizontal="20dp" android:layout_marginVertical="8dp" android:background="@color/ocean_border" />
                 <LinearLayout android:id="@+id/group_tools" style="@style/OceanNavParent"><TextView style="@style/OceanNavParentText" android:text="@string/tools_group"/><ImageView android:id="@+id/chevron_tools" style="@style/OceanChevron"/></LinearLayout>
                 <LinearLayout android:id="@+id/tools_children" style="@style/OceanNavChildren">
+                    <TextView android:id="@+id/nav_playground" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_agent" android:text="@string/playground" />
                     <TextView android:id="@+id/nav_runtime_ports" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_ports" android:text="@string/runtime_ports" />
                     <TextView android:id="@+id/nav_browser" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_browser_nav" android:text="@string/browser" />
                     <TextView android:id="@+id/nav_private_browser" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_browser_private_nav" android:text="@string/secure_browser" />
-                    <TextView style="@style/OceanNavChild" android:drawableStart="@drawable/ic_tools" android:text="@string/playground" />
-                    <TextView style="@style/OceanNavChild" android:drawableStart="@drawable/ic_models" android:text="@string/automations" />
                 </LinearLayout>
                 <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginHorizontal="20dp" android:layout_marginVertical="8dp" android:background="@color/ocean_border" />
                 <LinearLayout android:id="@+id/group_connections" style="@style/OceanNavParent"><TextView style="@style/OceanNavParentText" android:text="@string/connections_group"/><ImageView android:id="@+id/chevron_connections" style="@style/OceanChevron"/></LinearLayout>
@@ -175,10 +111,7 @@
                     <TextView android:id="@+id/nav_plugins" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_tools" android:text="Plugins &amp; MCP Hub" />
                 </LinearLayout>
                 <TextView style="@style/OceanNavLabel" android:text="@string/system_group" />
-                <TextView android:id="@+id/nav_hub_plugins" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_tools" android:text="Plugins &amp; MCP hub" />
                 <TextView android:id="@+id/nav_hub_device" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_agent" android:text="Device Access" />
-                <TextView android:id="@+id/nav_hub_runtime" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_ports" android:text="Runtime Ports" />
-                <TextView android:id="@+id/nav_hub_models" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_models" android:text="Models &amp; APIs" />
                 <TextView android:id="@+id/nav_crash_diagnostics" style="@style/OceanNavMuted" android:text="Crash Diagnostics" />
             </LinearLayout>
         </ScrollView>

@@ -32,10 +32,11 @@ final class OceanToolCard extends LinearLayout {
         rail.addView(node, new LayoutParams(dp(18), dp(18)));
         View line = new View(context);
         line.setBackgroundColor(0x335B6168);
-        LayoutParams lineParams = new LayoutParams(dp(1), dp(54));
+        LayoutParams lineParams = new LayoutParams(dp(1), 0, 1f);
         lineParams.topMargin = dp(4);
+        lineParams.bottomMargin = dp(4);
         rail.addView(line, lineParams);
-        timeline.addView(rail, new LayoutParams(dp(34), LayoutParams.WRAP_CONTENT));
+        timeline.addView(rail, new LayoutParams(dp(34), LayoutParams.MATCH_PARENT));
 
         LinearLayout body = new LinearLayout(context);
         body.setOrientation(VERTICAL);
@@ -105,21 +106,32 @@ final class OceanToolCard extends LinearLayout {
     }
 
     void append(String chunk) {
+        if (chunk == null || chunk.isEmpty()) return;
         String text = chunk.replaceAll("\\u001B\\[[0-?]*[ -/]*[@-~]", "").replace("\r", "");
         int keep = Math.min(text.length(), Math.max(0, 32768 - output.length()));
-        if (keep > 0) output.append(text.substring(0, keep));
+        if (keep > 0) {
+            output.append(text.substring(0, keep));
+            chevron.setAlpha(0.62f);
+        }
         // Keep noisy runtime output collapsed by default; user expands on demand.
     }
 
     void complete(int exitCode) {
         state.setText(exitCode == 0 ? "Done · exit 0" : exitCode == 130 ? "Stopped" : "Exit " + exitCode);
         state.setTextColor(exitCode == 0 ? 0xFF676B71 : 0xFF9A3D32);
+        chevron.setAlpha(output.length() > 0 ? 0.62f : 0.25f);
         if (exitCode != 0 && output.length() > 0) setExpanded(true);
     }
 
     private void setExpanded(boolean value) {
+        if (output.length() == 0) {
+            expanded = false;
+            output.setVisibility(GONE);
+            chevron.animate().rotation(0f).setDuration(140).start();
+            return;
+        }
         expanded = value;
-        output.setVisibility(expanded && output.length() > 0 ? VISIBLE : GONE);
+        output.setVisibility(expanded ? VISIBLE : GONE);
         chevron.animate().rotation(expanded ? 90f : 0f).setDuration(140).start();
     }
 

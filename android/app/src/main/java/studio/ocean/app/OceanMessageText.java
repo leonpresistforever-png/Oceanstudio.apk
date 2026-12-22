@@ -24,19 +24,25 @@ final class OceanMessageText {
                 } else {
                     boolean heading = line.matches("#{1,6} .*?");
                     if (heading) line = line.replaceFirst("^#{1,6} ", "");
+                    else if (line.matches("^\\s*[-*] .*")) line = line.replaceFirst("^(\\s*)[-*] ", "$1• ");
                     for (int i = 0; i < line.length();) {
-                        String marker = line.startsWith("**", i) ? "**" : line.charAt(i) == '`' ? "`" : null;
+                        char ch = line.charAt(i);
+                        String marker = line.startsWith("**", i) ? "**" : ch == '`' ? "`"
+                                : (ch == '*' && (i + 1 < line.length()) && line.charAt(i + 1) != ' ') ? "*" : null;
                         if (marker != null) {
                             int end = line.indexOf(marker, i + marker.length());
-                            if (end >= i + marker.length()) {
+                            if (end > i + marker.length() || (marker.equals("`") && end >= i + marker.length())) {
                                 int mark = out.length();
                                 out.append(line.substring(i + marker.length(), end));
-                                span(out, marker.equals("**") ? new StyleSpan(Typeface.BOLD) : new TypefaceSpan("monospace"), mark);
+                                Object style = marker.equals("**") ? new StyleSpan(Typeface.BOLD)
+                                        : marker.equals("*") ? new StyleSpan(Typeface.ITALIC)
+                                        : new TypefaceSpan("monospace");
+                                span(out, style, mark);
                                 i = end + marker.length();
                                 continue;
                             }
                         }
-                        out.append(line.charAt(i));
+                        out.append(ch);
                         i++;
                     }
                     if (heading) span(out, new StyleSpan(Typeface.BOLD), start);

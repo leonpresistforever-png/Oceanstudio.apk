@@ -29,8 +29,8 @@ public final class OceanShimmerTextView extends AppCompatTextView {
         if (shimmer != null) return;
         int width = Math.max(getWidth(), Math.round(180 * getResources().getDisplayMetrics().density));
         gradient = new LinearGradient(-width, 0, width, 0,
-                new int[] {0xff68717c, 0xfff2bd60, 0xffffffff, 0xff68717c},
-                new float[] {0f, 0.42f, 0.52f, 1f}, Shader.TileMode.CLAMP);
+                new int[] {0xff8a8a8a, 0xff111111, 0xff8a8a8a},
+                new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
         getPaint().setShader(gradient);
         shimmer = ValueAnimator.ofFloat(-width, width * 2f);
         shimmer.setDuration(1700);
