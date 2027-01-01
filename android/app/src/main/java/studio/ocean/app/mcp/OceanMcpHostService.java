@@ -59,10 +59,13 @@ public final class OceanMcpHostService extends Service {
 
     private ServerSocket serverSocket;
     private Process tunnelProcess;
+    private OceanCloudflareRelayClient relayClient;
     private volatile boolean running;
     private volatile boolean batchApproved = true;
     private volatile String approvalMode = "batch-approved";
     private volatile String bearerToken = "";
+    private volatile String sessionId = "";
+    private volatile String relayBaseUrl = "";
     private volatile String publicUrl = "";
     private volatile String tunnelStatus = "Stopped";
     private volatile int requestCount;
@@ -101,6 +104,8 @@ public final class OceanMcpHostService extends Service {
     public int getPort() { return port; }
     public String getLocalUrl() { return "http://127.0.0.1:" + port + "/mcp"; }
     public String getPublicUrl() { return publicUrl; }
+    public String getRelayBaseUrl() { return relayBaseUrl; }
+    public String getSessionId() { return sessionId; }
     public String getBearerToken() { return bearerToken; }
     public String getTunnelStatus() { return tunnelStatus; }
     public String getApprovalMode() { return approvalMode; }
@@ -117,9 +122,16 @@ public final class OceanMcpHostService extends Service {
     }
 
     public synchronized void startHost(boolean startCloudflareTunnel, String namedTunnelToken, String mode) {
+        startHost(startCloudflareTunnel, namedTunnelToken, "", mode);
+    }
+
+    public synchronized void startHost(boolean startCloudflareTunnel, String namedTunnelToken, String cfRelayUrl, String mode) {
         setApprovalMode(mode == null ? "batch-approved" : mode);
+        String cleanRelay = cfRelayUrl == null ? "" : cfRelayUrl.trim();
         if (running) {
-            if (startCloudflareTunnel && tunnelProcess == null) {
+            if (!cleanRelay.isEmpty() && relayClient == null) {
+                launchRelay(cleanRelay);
+            } else if (startCloudflareTunnel && tunnelProcess == null && cleanRelay.isEmpty()) {
                 launchTunnel(namedTunnelToken);
             }
             return;
@@ -127,22 +139,53 @@ public final class OceanMcpHostService extends Service {
         byte[] rawTok = new byte[24];
         new SecureRandom().nextBytes(rawTok);
         bearerToken = Base64.encodeToString(rawTok, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+        byte[] rawSid = new byte[18];
+        new SecureRandom().nextBytes(rawSid);
+        sessionId = Base64.encodeToString(rawSid, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+        relayBaseUrl = cleanRelay;
         publicUrl = "";
         requestCount = 0;
         running = true;
-        tunnelStatus = startCloudflareTunnel ? "Starting Cloudflare HTTPS tunnel..." : "Local only (127.0.0.1:" + port + ")";
+        if (!cleanRelay.isEmpty()) {
+            tunnelStatus = "Connecting to Cloudflare MCP Relay...";
+        } else {
+            tunnelStatus = startCloudflareTunnel ? "Starting Cloudflare HTTPS tunnel..." : "Local only (127.0.0.1:" + port + ")";
+        }
         startForeground(NOTIF_ID, buildNotification("Listening on 127.0.0.1:" + port));
         ensureFlareAssets();
         pool.execute(this::acceptLoop);
         addLog("MCP server started on http://127.0.0.1:" + port + "/mcp (" + approvalMode + ")");
-        if (startCloudflareTunnel) {
+        if (!cleanRelay.isEmpty()) {
+            launchRelay(cleanRelay);
+        } else if (startCloudflareTunnel) {
             launchTunnel(namedTunnelToken);
         }
     }
 
     public synchronized void stopHost() {
         running = false;
+        OceanCloudflareRelayClient rc = relayClient;
+        String revokeTok = bearerToken;
+        relayClient = null;
+        if (rc != null) {
+            String revokeUrl = rc.getRevokeUrl();
+            rc.close();
+            if (!revokeTok.isEmpty()) {
+                pool.execute(() -> {
+                    try {
+                        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(revokeUrl).openConnection();
+                        conn.setRequestMethod("POST");
+                        conn.setRequestProperty("Authorization", "Bearer " + revokeTok);
+                        conn.setConnectTimeout(5000);
+                        conn.setReadTimeout(5000);
+                        conn.getResponseCode();
+                        conn.disconnect();
+                    } catch (Throwable ignored) {}
+                });
+            }
+        }
         bearerToken = "";
+        sessionId = "";
         publicUrl = "";
         tunnelStatus = "Stopped";
         if (tunnelProcess != null) {
@@ -185,6 +228,68 @@ public final class OceanMcpHostService extends Service {
             }
         } catch (Throwable t) {
             if (running) addLog("Server error: " + t.getMessage());
+        }
+    }
+
+    private void launchRelay(String relayUrl) {
+        relayBaseUrl = relayUrl;
+        OceanCloudflareRelayClient client = new OceanCloudflareRelayClient(
+                relayUrl,
+                sessionId,
+                bearerToken,
+                new OceanCloudflareRelayClient.Handler() {
+                    @Override public void onConnected(String url) {
+                        publicUrl = url;
+                        tunnelStatus = "Live on Cloudflare MCP Relay";
+                        updateNotification("Live: " + url);
+                    }
+                    @Override public void onDisconnected(String reason) {
+                        if (running) {
+                            tunnelStatus = reason;
+                            addLog(reason);
+                        }
+                    }
+                    @Override public JSONObject onRpcRequest(String method, String body) {
+                        return handleRpcHttp(method, body);
+                    }
+                    @Override public void onLog(String message) {
+                        addLog(message);
+                    }
+                });
+        relayClient = client;
+        client.start();
+    }
+
+    private JSONObject handleRpcHttp(String method, String text) {
+        JSONObject out = new JSONObject();
+        try {
+            if ("GET".equalsIgnoreCase(method)) {
+                JSONArray names = new JSONArray();
+                JSONArray tools = buildTools();
+                for (int i = 0; i < tools.length(); i++) names.put(tools.getJSONObject(i).getString("name"));
+                return out.put("status", 200).put("body", new JSONObject().put("ok", true).put("tools", names).toString());
+            }
+            requestCount++;
+            String trimmed = text == null ? "" : text.trim();
+            if (trimmed.startsWith("[")) {
+                JSONArray batch = new JSONArray(trimmed);
+                JSONArray replies = new JSONArray();
+                for (int i = 0; i < batch.length(); i++) {
+                    JSONObject reply = handleRpc(batch.getJSONObject(i));
+                    if (reply != null) replies.put(reply);
+                }
+                return out.put("status", replies.length() == 0 ? 202 : 200)
+                        .put("body", replies.length() == 0 ? "" : replies.toString());
+            }
+            JSONObject reply = handleRpc(new JSONObject(trimmed.isEmpty() ? "{}" : trimmed));
+            if (reply == null) return out.put("status", 202).put("body", "");
+            return out.put("status", 200).put("body", reply.toString());
+        } catch (Throwable t) {
+            try {
+                return out.put("status", 400).put("body", new JSONObject().put("error", String.valueOf(t.getMessage())).toString());
+            } catch (Throwable ignored) {
+                return out;
+            }
         }
     }
 

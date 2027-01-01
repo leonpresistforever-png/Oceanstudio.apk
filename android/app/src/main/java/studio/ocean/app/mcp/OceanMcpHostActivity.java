@@ -36,7 +36,7 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
     private boolean bound;
 
     private TextView statusText, urlText, tokenText, logText, reqCountText;
-    private EditText namedTokenInput;
+    private EditText relayUrlInput, namedTokenInput;
     private RadioButton modeBatch, modeSession, modeSingle;
 
     private final Runnable refresh = new Runnable() {
@@ -122,20 +122,29 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         root.addView(modeCard);
         root.addView(space(10));
 
-        // Optional Named Tunnel Token
+        // Cloudflare Worker MCP Relay (Recommended)
         LinearLayout cfCard = cardBox();
-        cfCard.addView(label("Cloudflare Tunnel Token (Optional)", 13f, 0xFF181818));
-        cfCard.addView(label("Leave blank for instant zero-login https://*.trycloudflare.com/mcp", 11f, 0xFF6F7175));
+        cfCard.addView(label("Cloudflare MCP Relay Worker URL", 13f, 0xFF181818));
+        cfCard.addView(label("Deploy cloudflare-mcp-relay/ to your Cloudflare account and paste its https://...workers.dev URL for instant zero-NAT HTTPS MCP. Leave blank to use local cloudflared Quick Tunnel.", 11f, 0xFF6F7175));
+        relayUrlInput = new EditText(this);
+        relayUrlInput.setHint("https://ocean-mcp-relay.<account>.workers.dev");
+        relayUrlInput.setSingleLine(true);
+        relayUrlInput.setTextSize(13f);
+        String savedRelay = getSharedPreferences("ocean_mcp_host", MODE_PRIVATE).getString("relay_url", "");
+        relayUrlInput.setText(savedRelay);
+        cfCard.addView(relayUrlInput);
+        cfCard.addView(space(6));
+        cfCard.addView(label("Or cloudflared Named Tunnel Token (Optional)", 12f, 0xFF4B5563));
         namedTokenInput = new EditText(this);
-        namedTokenInput.setHint("Paste Cloudflare named tunnel token (optional)");
+        namedTokenInput.setHint("Leave blank for Relay or *.trycloudflare.com Quick Tunnel");
         namedTokenInput.setSingleLine(true);
-        namedTokenInput.setTextSize(13f);
+        namedTokenInput.setTextSize(12f);
         cfCard.addView(namedTokenInput);
         root.addView(cfCard);
         root.addView(space(12));
 
         // Primary actions
-        Button startHttps = btn("One-Tap Start HTTPS MCP (Cloudflare)", true);
+        Button startHttps = btn("One-Tap Activate MCP Server (Cloudflare)", true);
         startHttps.setOnClickListener(v -> startServer(true));
         root.addView(startHttps, new LinearLayout.LayoutParams(-1, dp(46)));
         root.addView(space(8));
@@ -212,16 +221,22 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
     }
 
     private void startServer(boolean withTunnel) {
+        String relayUrl = withTunnel ? relayUrlInput.getText().toString().trim() : "";
+        if (withTunnel) {
+            getSharedPreferences("ocean_mcp_host", MODE_PRIVATE).edit().putString("relay_url", relayUrl).apply();
+        }
+        String namedToken = namedTokenInput.getText().toString();
+        String mode = selectedMode();
         Intent svc = new Intent(this, OceanMcpHostService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc);
         else startService(svc);
         if (service != null) {
-            service.startHost(withTunnel, namedTokenInput.getText().toString(), selectedMode());
+            service.startHost(withTunnel, namedToken, relayUrl, mode);
             updateUi();
         } else {
             ui.postDelayed(() -> {
                 if (service != null) {
-                    service.startHost(withTunnel, namedTokenInput.getText().toString(), selectedMode());
+                    service.startHost(withTunnel, namedToken, relayUrl, mode);
                     updateUi();
                 }
             }, 300);
