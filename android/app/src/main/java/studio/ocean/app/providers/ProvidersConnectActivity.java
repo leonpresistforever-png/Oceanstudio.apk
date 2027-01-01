@@ -711,7 +711,11 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             chooseLabel.setPadding(0, 0, 0, (int) (10 * density));
             sheet.addView(chooseLabel);
 
-            if (!tmplIsCustomWebViewOnly(tmpl)) {
+            if (ProviderRegistry.ID_ROBLOX.equals(desc.id)) {
+                Button rbxQuick = createPrimaryButton("Quick Sign-In with Code (Rustudio Flow)", density);
+                rbxQuick.setOnClickListener(v -> { dialog.dismiss(); showRobloxQuickLoginDialog(); });
+                sheet.addView(rbxQuick);
+            } else if (!tmplIsCustomWebViewOnly(tmpl)) {
                 Button directBtn = createPrimaryButton("Direct Connect", density);
                 directBtn.setOnClickListener(v -> {
                     dialog.dismiss();
@@ -820,6 +824,187 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         intent.putExtra("hub_section", "mcps");
         startActivity(intent);
         Toast.makeText(this, "Tap Connect on " + tmpl.name + " Official MCP to run OAuth 2.1", Toast.LENGTH_LONG).show();
+    }
+
+    private void showRobloxQuickLoginDialog() {
+        float density = getResources().getDisplayMetrics().density;
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        AtomicBoolean canceled = new AtomicBoolean(false);
+
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackgroundResource(R.drawable.bottom_sheet_background);
+        int pad = (int) (20 * density);
+        sheet.setPadding(pad, (int) (12 * density), pad, (int) (24 * density));
+
+        View handle = new View(this);
+        handle.setBackgroundResource(R.drawable.bottom_sheet_handle);
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams((int) (36 * density), (int) (4 * density));
+        hLp.gravity = Gravity.CENTER_HORIZONTAL;
+        hLp.bottomMargin = (int) (14 * density);
+        sheet.addView(handle, hLp);
+
+        TextView heading = new TextView(this);
+        heading.setText("Roblox Quick Sign-In");
+        heading.setTextColor(getColor(R.color.ocean_ink));
+        heading.setTextSize(18f);
+        heading.setTypeface(null, Typeface.BOLD);
+        sheet.addView(heading);
+
+        TextView sub = new TextView(this);
+        sub.setText("Rustudio flow: confirms on roblox.com/crossdevicelogin/ConfirmCode and trades the code for a dedicated Keystore-encrypted session. Your browser cookies are never read.");
+        sub.setTextColor(getColor(R.color.ocean_muted));
+        sub.setTextSize(12f);
+        sub.setPadding(0, (int) (4 * density), 0, (int) (14 * density));
+        sheet.addView(sub);
+
+        TextView codeView = new TextView(this);
+        codeView.setText("…");
+        codeView.setTextSize(30f);
+        codeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        codeView.setLetterSpacing(0.18f);
+        codeView.setTextColor(getColor(R.color.ocean_ink));
+        codeView.setGravity(Gravity.CENTER);
+        codeView.setBackgroundResource(R.drawable.auth_field_background);
+        codeView.setPadding(pad, (int) (14 * density), pad, (int) (14 * density));
+        sheet.addView(codeView);
+
+        TextView statusView = new TextView(this);
+        statusView.setText("Requesting sign-in code from Roblox…");
+        statusView.setTextColor(getColor(R.color.ocean_muted));
+        statusView.setTextSize(12f);
+        statusView.setGravity(Gravity.CENTER);
+        statusView.setPadding(0, (int) (10 * density), 0, (int) (10 * density));
+        sheet.addView(statusView);
+
+        CheckBox mirrorCb = new CheckBox(this);
+        mirrorCb.setText("Also mirror encrypted v2_gcm envelope to ~/auth.json (0600)");
+        mirrorCb.setChecked(OceanAuthJsonStore.isCookieMirrorEnabled(this));
+        mirrorCb.setTextColor(getColor(R.color.ocean_muted));
+        mirrorCb.setTextSize(11f);
+        sheet.addView(mirrorCb);
+
+        final String[] activeCode = {""};
+        Button copyBtn = createSecondaryButton("Copy Code", density);
+        copyBtn.setEnabled(false);
+        copyBtn.setOnClickListener(v -> {
+            if (activeCode[0].isEmpty()) return;
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Roblox Quick Login Code", activeCode[0]));
+            Toast.makeText(this, "Code copied: " + activeCode[0], Toast.LENGTH_SHORT).show();
+        });
+        sheet.addView(copyBtn);
+
+        Button openConfirmBtn = createPrimaryButton("Open Confirm Page (Built-In Browser)", density);
+        openConfirmBtn.setEnabled(false);
+        openConfirmBtn.setOnClickListener(v -> {
+            Intent b = new Intent(this, studio.ocean.app.browser.BrowserActivity.class);
+            b.putExtra(studio.ocean.app.browser.BrowserActivity.EXTRA_INITIAL_URL,
+                    studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.CONFIRM_URL);
+            startActivity(b);
+        });
+        sheet.addView(openConfirmBtn);
+
+        Button cancelBtn = createSecondaryButton("Cancel", density);
+        cancelBtn.setOnClickListener(v -> {
+            canceled.set(true);
+            studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.clearPending(this);
+            dialog.dismiss();
+        });
+        sheet.addView(cancelBtn);
+
+        dialog.setOnDismissListener(d -> canceled.set(true));
+        dialog.setContentView(sheet);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawableResource(android.R.color.transparent);
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dialog.show();
+
+        new Thread(() -> {
+            try {
+                studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.PendingSession session =
+                        studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.loadPending(this);
+                if (session == null) {
+                    session = studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.start();
+                    studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.savePending(this, session);
+                }
+                final String code = session.code;
+                activeCode[0] = code;
+                runOnUiThread(() -> {
+                    codeView.setText(code);
+                    copyBtn.setEnabled(true);
+                    openConfirmBtn.setEnabled(true);
+                    statusView.setText("Enter " + code + " on roblox.com/crossdevicelogin/ConfirmCode and approve.");
+                });
+
+                int transientErrors = 0;
+                while (!canceled.get()) {
+                    try {
+                        studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.StatusResult st = session.pollStatus();
+                        transientErrors = 0;
+                        if (st.kind == studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.StatusKind.USER_LINKED) {
+                            final String who = st.accountName != null ? " as @" + st.accountName : "";
+                            runOnUiThread(() -> statusView.setText("Code entered" + who + " — tap Confirm in Roblox…"));
+                        } else if (st.kind == studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.StatusKind.VALIDATED) {
+                            runOnUiThread(() -> statusView.setText("Confirmed! Exchanging for encrypted session…"));
+                            String cookie = session.exchangeForCookie();
+                            studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.clearPending(this);
+                            SessionCookieFallback.VerifyResult vr = SessionCookieFallback.verifyLive(
+                                    studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.AUTHENTICATED_URL,
+                                    cookie,
+                                    ProviderTemplateRegistry.VERIFY_COOKIE_SESSION,
+                                    "id",
+                                    "");
+                            if (!vr.ok) {
+                                runOnUiThread(() -> statusView.setText("✗ Verification failed: " + vr.message));
+                                return;
+                            }
+                            boolean mirror = mirrorCb.isChecked();
+                            SessionCookieFallback.saveEncryptedConnection(
+                                    this,
+                                    ProviderRegistry.ID_ROBLOX,
+                                    "Roblox",
+                                    "https://users.roblox.com",
+                                    studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.AUTHENTICATED_URL,
+                                    cookie,
+                                    ProviderTemplateRegistry.VERIFY_COOKIE_SESSION,
+                                    mirror);
+                            runOnUiThread(() -> {
+                                Toast.makeText(this, "Roblox connected (Keystore encrypted)", Toast.LENGTH_SHORT).show();
+                                renderProviders();
+                                OceanMcpHostService.notifyToolsChanged();
+                                dialog.dismiss();
+                            });
+                            return;
+                        } else if (st.kind == studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.StatusKind.CANCELLED) {
+                            studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.clearPending(this);
+                            runOnUiThread(() -> statusView.setText("Sign-in cancelled in Roblox browser."));
+                            return;
+                        } else if (st.kind == studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.StatusKind.EXPIRED) {
+                            studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.clearPending(this);
+                            runOnUiThread(() -> statusView.setText("Code expired. Close and tap Quick Sign-In to try again."));
+                            return;
+                        }
+                    } catch (Exception pollErr) {
+                        transientErrors++;
+                        if (transientErrors >= 6 || String.valueOf(pollErr.getMessage()).contains("extra verification")) {
+                            studio.ocean.app.providers.auth.RobloxQuickLoginAdapter.clearPending(this);
+                            final String msg = pollErr.getMessage();
+                            runOnUiThread(() -> statusView.setText("✗ " + msg));
+                            return;
+                        }
+                    }
+                    Thread.sleep(2000L);
+                }
+            } catch (Exception e) {
+                final String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                runOnUiThread(() -> statusView.setText("✗ " + msg));
+            }
+        }, "ocean-roblox-quick-login").start();
     }
 
     private View buildConnectionInfoBlock(ProviderDescriptor desc, ProviderConnection conn, float density) {
