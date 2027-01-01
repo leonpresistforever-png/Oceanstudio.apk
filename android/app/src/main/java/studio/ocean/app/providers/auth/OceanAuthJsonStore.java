@@ -78,14 +78,14 @@ public final class OceanAuthJsonStore {
                 JSONObject item = new JSONObject();
                 item.put("id", c.id);
                 item.put("providerId", c.providerId);
-                item.put("displayName", c.displayName == null ? c.providerId : c.displayName);
+                item.put("displayName", c.displayAccount == null || c.displayAccount.isEmpty() ? c.providerId : c.displayAccount);
                 item.put("strategy", c.strategy != null ? c.strategy.name() : "UNKNOWN");
                 item.put("status", c.status != null ? c.status.name() : "DISCONNECTED");
                 item.put("baseUrl", c.baseUrl == null ? "" : c.baseUrl);
-                item.put("defaultModel", c.defaultModel == null ? "" : c.defaultModel);
+                item.put("defaultModel", c.selectedModel == null ? "" : c.selectedModel);
                 item.put("credentialRef", c.credentialRef == null ? "" : c.credentialRef);
                 item.put("expiresAtEpochMs", c.expiresAtEpochMs != null ? c.expiresAtEpochMs : 0L);
-                item.put("verifiedAtEpochMs", c.lastVerifiedAt);
+                item.put("verifiedAtEpochMs", c.lastValidatedAtEpochMs);
                 JSONArray scopes = new JSONArray();
                 if (c.scopes != null) {
                     for (String s : c.scopes) scopes.put(s);
@@ -154,7 +154,7 @@ public final class OceanAuthJsonStore {
                         providerId,
                         desc != null ? desc.title + " (auth.json)" : providerId + " (auth.json)",
                         strat,
-                        ConnectionStatus.NEEDS_ATTENTION,
+                        ConnectionStatus.VERIFYING,
                         baseUrl,
                         model,
                         ref,
