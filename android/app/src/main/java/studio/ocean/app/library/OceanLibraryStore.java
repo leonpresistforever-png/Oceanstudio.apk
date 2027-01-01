@@ -195,10 +195,16 @@ public final class OceanLibraryStore {
 
     private void writeIndexArray(JSONArray arr) throws IOException {
         root();
+        final byte[] payload;
+        try {
+            payload = (arr.toString(2) + "\n").getBytes(StandardCharsets.UTF_8);
+        } catch (org.json.JSONException e) {
+            throw new IOException("Failed to serialize library index", e);
+        }
         File tmp = new File(root, "index.json.tmp");
-        writeAll(tmp, (arr.toString(2) + "\n").getBytes(StandardCharsets.UTF_8));
+        writeAll(tmp, payload);
         if (!tmp.renameTo(indexFile)) {
-            writeAll(indexFile, (arr.toString(2) + "\n").getBytes(StandardCharsets.UTF_8));
+            writeAll(indexFile, payload);
             tmp.delete();
         }
     }
