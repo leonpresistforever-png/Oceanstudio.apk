@@ -66,6 +66,8 @@ public final class BrowserActivity extends AppCompatActivity {
     public static final String EXTRA_AUTH_API_BASE_URL = "ocean_auth_api_base_url";
     public static final String EXTRA_AUTH_OPT_IN_MIRROR = "ocean_auth_opt_in_mirror";
     public static final String EXTRA_AUTH_AUTO_CAPTURE = "ocean_auth_auto_capture";
+    public static final String EXTRA_AUTH_VERIFY_JSON_KEY = "ocean_auth_verify_json_key";
+    public static final String EXTRA_AUTH_VERIFY_HTML_MARKER = "ocean_auth_verify_html_marker";
 
     private static final String PREF_LOCK = "ocean_browser_security_pref";
     private static final String KEY_PIN = "browser_tab_lock_pin";
@@ -97,6 +99,8 @@ public final class BrowserActivity extends AppCompatActivity {
     @Nullable private String authVerifyUrl;
     @Nullable private String authVerifyMethod;
     @Nullable private String authApiBaseUrl;
+    @Nullable private String authVerifyJsonKey;
+    @Nullable private String authVerifyHtmlMarker;
     private boolean authAutoCapture;
     private boolean authCaptureInFlight;
     private boolean authAutoTried;
@@ -174,6 +178,8 @@ public final class BrowserActivity extends AppCompatActivity {
             authVerifyMethod = ProviderTemplateRegistry.VERIFY_COOKIE_SESSION;
         }
         authApiBaseUrl = intent.getStringExtra(EXTRA_AUTH_API_BASE_URL);
+        authVerifyJsonKey = intent.getStringExtra(EXTRA_AUTH_VERIFY_JSON_KEY);
+        authVerifyHtmlMarker = intent.getStringExtra(EXTRA_AUTH_VERIFY_HTML_MARKER);
         authAutoCapture = intent.getBooleanExtra(EXTRA_AUTH_AUTO_CAPTURE, false);
         boolean mirror = intent.getBooleanExtra(EXTRA_AUTH_OPT_IN_MIRROR,
                 OceanAuthJsonStore.isCookieMirrorEnabled(this));
@@ -372,7 +378,8 @@ public final class BrowserActivity extends AppCompatActivity {
         }
 
         new Thread(() -> {
-            SessionCookieFallback.VerifyResult res = SessionCookieFallback.verifyLive(verifyTarget, clean, verifyMode);
+            SessionCookieFallback.VerifyResult res = SessionCookieFallback.verifyLive(
+                    verifyTarget, clean, verifyMode, authVerifyJsonKey, authVerifyHtmlMarker);
             runOnUiThread(() -> {
                 authCaptureInFlight = false;
                 if (!res.ok) {

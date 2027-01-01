@@ -20,14 +20,15 @@ import studio.ocean.app.providers.model.ProviderDescriptor;
 import studio.ocean.app.providers.state.ProviderConnectionStore;
 
 /**
- * Registry of pre-built service login/API templates and user-created custom connections.
+ * Registry of pre-built service login/API/MCP templates and user-created custom connections.
  *
- * Drives:
- *  - Built-in WebView login redirect URLs & login-completion detection patterns.
- *  - Distinct cookie-session vs Bearer API live verification endpoints.
- *  - Dynamic tool manifests exposed inside Providers and Ocean's /mcp server once connected.
- *
- * Zero hardcoded secrets or external credential storage; only structural metadata lives here.
+ * Strictly separates:
+ *  - apiBaseUrl (Bearer / OAuth / Open Cloud API key endpoints)
+ *  - cookieApiBaseUrl (same-origin web session endpoints verified against real identity payloads)
+ *  - mcpEndpoint (official RFC 9728 OAuth 2.1 remote MCP servers)
+ *  - Tool authScope ("cookie_only" | "bearer_only" | "both") so cookie sessions never blindly hit
+ *    Bearer-only APIs and fail with 401.
+ *  - X-CSRF-TOKEN 403-challenge-retry flags (e.g. Roblox .ROBLOSECURITY pattern).
  */
 public final class ProviderTemplateRegistry {
     public static final String AUTH_OAUTH_PKCE = "oauth_pkce";
@@ -37,6 +38,10 @@ public final class ProviderTemplateRegistry {
 
     public static final String VERIFY_COOKIE_SESSION = "cookie_session";
     public static final String VERIFY_BEARER_API = "bearer_api";
+
+    public static final String SCOPE_COOKIE_ONLY = "cookie_only";
+    public static final String SCOPE_BEARER_ONLY = "bearer_only";
+    public static final String SCOPE_BOTH = "both";
 
     private static final String PREF_CUSTOM = "ocean_custom_templates";
     private static final String KEY_TEMPLATES = "templates_json";
@@ -53,13 +58,26 @@ public final class ProviderTemplateRegistry {
         public final String description;
         public final String method;
         public final String path;
+        public final String authScope;
 
         public ToolSpec(@NonNull String name, @NonNull String description,
                         @NonNull String method, @NonNull String path) {
+            this(name, description, method, path, SCOPE_BOTH);
+        }
+
+        public ToolSpec(@NonNull String name, @NonNull String description,
+                        @NonNull String method, @NonNull String path,
+                        @NonNull String authScope) {
             this.name = name;
             this.description = description;
             this.method = method.toUpperCase(Locale.ROOT);
             this.path = path;
+            this.authScope = authScope;
+        }
+
+        public boolean allows(boolean isCookieSession) {
+            if (SCOPE_BOTH.equals(authScope)) return true;
+            return isCookieSession ? SCOPE_COOKIE_ONLY.equals(authScope) : SCOPE_BEARER_ONLY.equals(authScope);
         }
 
         public JSONObject toJson() throws Exception {
@@ -67,7 +85,8 @@ public final class ProviderTemplateRegistry {
                     .put("name", name)
                     .put("description", description)
                     .put("method", method)
-                    .put("path", path);
+                    .put("path", path)
+                    .put("auth_scope", authScope);
         }
 
         public static ToolSpec fromJson(JSONObject o) {
@@ -78,7 +97,8 @@ public final class ProviderTemplateRegistry {
                     n,
                     o.optString("description", "Connected provider operation"),
                     o.optString("method", "GET"),
-                    o.optString("path", "/")
+                    o.optString("path", "/"),
+                    o.optString("auth_scope", SCOPE_BOTH)
             );
         }
     }
@@ -88,14 +108,19 @@ public final class ProviderTemplateRegistry {
         public final String providerName;
         public final String baseUrl;
         public final String verifyMethod;
+        public final boolean supportsCsrf;
+        public final String apiKeyHeader;
         public final ToolSpec spec;
 
         public ConnectedTool(String providerId, String providerName, String baseUrl,
-                             String verifyMethod, ToolSpec spec) {
+                             String verifyMethod, boolean supportsCsrf,
+                             String apiKeyHeader, ToolSpec spec) {
             this.providerId = providerId;
             this.providerName = providerName;
             this.baseUrl = baseUrl;
             this.verifyMethod = verifyMethod;
+            this.supportsCsrf = supportsCsrf;
+            this.apiKeyHeader = (apiKeyHeader == null || apiKeyHeader.isEmpty()) ? "Authorization" : apiKeyHeader;
             this.spec = spec;
         }
     }
@@ -109,7 +134,14 @@ public final class ProviderTemplateRegistry {
         public final String verifyUrlCookie;
         public final String verifyUrlBearer;
         public final String verifyMethod;
+        public final String verifyJsonKey;
+        public final String verifyHtmlMarker;
         public final String apiBaseUrl;
+        public final String cookieApiBaseUrl;
+        public final String mcpEndpoint;
+        public final boolean supportsCsrf;
+        public final String apiKeyHeader;
+        public final String authNote;
         public final List<ToolSpec> toolsManifest;
         public final boolean isCustom;
 
@@ -121,7 +153,14 @@ public final class ProviderTemplateRegistry {
                         @Nullable String verifyUrlCookie,
                         @Nullable String verifyUrlBearer,
                         @NonNull String verifyMethod,
+                        @Nullable String verifyJsonKey,
+                        @Nullable String verifyHtmlMarker,
                         @Nullable String apiBaseUrl,
+                        @Nullable String cookieApiBaseUrl,
+                        @Nullable String mcpEndpoint,
+                        boolean supportsCsrf,
+                        @Nullable String apiKeyHeader,
+                        @Nullable String authNote,
                         @Nullable List<ToolSpec> toolsManifest,
                         boolean isCustom) {
             this.id = safeId(id);
@@ -132,7 +171,14 @@ public final class ProviderTemplateRegistry {
             this.verifyUrlCookie = nonNull(verifyUrlCookie);
             this.verifyUrlBearer = nonNull(verifyUrlBearer);
             this.verifyMethod = VERIFY_COOKIE_SESSION.equals(verifyMethod) ? VERIFY_COOKIE_SESSION : VERIFY_BEARER_API;
+            this.verifyJsonKey = nonNull(verifyJsonKey);
+            this.verifyHtmlMarker = nonNull(verifyHtmlMarker);
             this.apiBaseUrl = nonNull(apiBaseUrl);
+            this.cookieApiBaseUrl = nonNull(cookieApiBaseUrl);
+            this.mcpEndpoint = nonNull(mcpEndpoint);
+            this.supportsCsrf = supportsCsrf;
+            this.apiKeyHeader = nonNull(apiKeyHeader).isEmpty() ? "Authorization" : nonNull(apiKeyHeader);
+            this.authNote = nonNull(authNote);
             this.toolsManifest = toolsManifest != null
                     ? Collections.unmodifiableList(new ArrayList<>(toolsManifest))
                     : Collections.emptyList();
@@ -141,13 +187,16 @@ public final class ProviderTemplateRegistry {
 
         public String preferredVerifyUrl(String method) {
             if (VERIFY_COOKIE_SESSION.equals(method)) {
-                if (!verifyUrlCookie.isEmpty()) return verifyUrlCookie;
-                if (!loginUrl.isEmpty()) return originOf(loginUrl) + "/";
-                return apiBaseUrl;
+                return verifyUrlCookie;
             }
             if (!verifyUrlBearer.isEmpty()) return verifyUrlBearer;
             if (!apiBaseUrl.isEmpty()) return stripTrailingSlash(apiBaseUrl) + "/models";
-            return verifyUrlCookie;
+            return "";
+        }
+
+        public String baseUrlFor(boolean isCookieSession) {
+            if (isCookieSession && !cookieApiBaseUrl.isEmpty()) return cookieApiBaseUrl;
+            return !apiBaseUrl.isEmpty() ? apiBaseUrl : cookieApiBaseUrl;
         }
 
         public String authModeLabel() {
@@ -169,7 +218,14 @@ public final class ProviderTemplateRegistry {
                     .put("verify_url_cookie", verifyUrlCookie)
                     .put("verify_url_bearer", verifyUrlBearer)
                     .put("verify_method", verifyMethod)
+                    .put("verify_json_key", verifyJsonKey)
+                    .put("verify_html_marker", verifyHtmlMarker)
                     .put("api_base_url", apiBaseUrl)
+                    .put("cookie_api_base_url", cookieApiBaseUrl)
+                    .put("mcp_endpoint", mcpEndpoint)
+                    .put("supports_csrf", supportsCsrf)
+                    .put("api_key_header", apiKeyHeader)
+                    .put("auth_note", authNote)
                     .put("tools_manifest", tools)
                     .put("is_custom", isCustom);
         }
@@ -188,15 +244,21 @@ public final class ProviderTemplateRegistry {
                 }
             }
             return new Template(
-                    id,
-                    name,
+                    id, name,
                     o.optString("auth_mode", AUTH_WEBVIEW_COOKIE),
                     o.optString("login_url", ""),
                     o.optString("success_url_pattern", ""),
                     o.optString("verify_url_cookie", ""),
                     o.optString("verify_url_bearer", ""),
                     o.optString("verify_method", VERIFY_COOKIE_SESSION),
+                    o.optString("verify_json_key", ""),
+                    o.optString("verify_html_marker", ""),
                     o.optString("api_base_url", ""),
+                    o.optString("cookie_api_base_url", ""),
+                    o.optString("mcp_endpoint", ""),
+                    o.optBoolean("supports_csrf", false),
+                    o.optString("api_key_header", "Authorization"),
+                    o.optString("auth_note", ""),
                     tools,
                     o.optBoolean("is_custom", true)
             );
@@ -216,8 +278,7 @@ public final class ProviderTemplateRegistry {
         List<Template> out = new ArrayList<>();
         try {
             SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREF_CUSTOM, Context.MODE_PRIVATE);
-            String raw = prefs.getString(KEY_TEMPLATES, "[]");
-            JSONArray arr = new JSONArray(raw);
+            JSONArray arr = new JSONArray(prefs.getString(KEY_TEMPLATES, "[]"));
             for (int i = 0; i < arr.length(); i++) {
                 Template t = Template.fromJson(arr.optJSONObject(i));
                 if (t != null) out.add(t);
@@ -240,8 +301,8 @@ public final class ProviderTemplateRegistry {
                 }
             }
             if (!replaced) arr.put(template.toJson());
-            SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREF_CUSTOM, Context.MODE_PRIVATE);
-            prefs.edit().putString(KEY_TEMPLATES, arr.toString()).apply();
+            context.getApplicationContext().getSharedPreferences(PREF_CUSTOM, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_TEMPLATES, arr.toString()).apply();
         } catch (Exception e) {
             throw new IllegalStateException("Failed to save custom connection template: " + e.getMessage(), e);
         }
@@ -255,16 +316,14 @@ public final class ProviderTemplateRegistry {
             for (Template t : existing) {
                 if (!t.id.equals(cleanId)) arr.put(t.toJson());
             }
-            SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREF_CUSTOM, Context.MODE_PRIVATE);
-            prefs.edit().putString(KEY_TEMPLATES, arr.toString()).apply();
+            context.getApplicationContext().getSharedPreferences(PREF_CUSTOM, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_TEMPLATES, arr.toString()).apply();
         } catch (Throwable ignored) {}
     }
 
     public static List<Template> all(@Nullable Context context) {
         LinkedHashMap<String, Template> map = new LinkedHashMap<>(BUILTINS);
-        for (Template custom : loadCustom(context)) {
-            map.put(custom.id, custom);
-        }
+        for (Template custom : loadCustom(context)) map.put(custom.id, custom);
         return new ArrayList<>(map.values());
     }
 
@@ -283,7 +342,6 @@ public final class ProviderTemplateRegistry {
         return null;
     }
 
-    /** Creates a custom template with sensible defaults for missing verify URL and MCP tools manifest. */
     public static Template createCustom(@NonNull String name,
                                         @Nullable String loginUrl,
                                         @Nullable String apiBaseUrl,
@@ -306,36 +364,29 @@ public final class ProviderTemplateRegistry {
             }
         }
 
-        String successPattern = "";
-        if (!cleanLogin.isEmpty()) {
-            String host = hostOf(cleanLogin);
-            if (!host.isEmpty()) successPattern = host;
-        }
-
+        String successPattern = !cleanLogin.isEmpty() ? hostOf(cleanLogin) : "";
         List<ToolSpec> tools = new ArrayList<>();
         if (!cleanApi.isEmpty()) {
+            String scope = AUTH_WEBVIEW_COOKIE.equals(authMode) ? SCOPE_COOKIE_ONLY : SCOPE_BEARER_ONLY;
             if (cleanApi.contains("/v1")) {
-                tools.add(new ToolSpec(id + "_list_models", "List available models from " + name, "GET", "/models"));
-                tools.add(new ToolSpec(id + "_chat_completions", "Send chat completion via " + name, "POST", "/chat/completions"));
+                tools.add(new ToolSpec(id + "_list_models", "List available models from " + name, "GET", "/models", scope));
+                tools.add(new ToolSpec(id + "_chat_completions", "Send chat completion via " + name, "POST", "/chat/completions", scope));
             } else {
-                tools.add(new ToolSpec(id + "_api_get", "GET authenticated resource from " + name, "GET", ""));
+                tools.add(new ToolSpec(id + "_api_get", "GET authenticated resource from " + name, "GET", "", scope));
             }
         } else {
-            tools.add(new ToolSpec(id + "_session_check", "Verify active session for " + name, "GET", ""));
+            tools.add(new ToolSpec(id + "_session_check", "Verify active session for " + name, "GET", "", SCOPE_COOKIE_ONLY));
         }
 
-        String verifyCookie = AUTH_WEBVIEW_COOKIE.equals(authMode) ? cleanVerify : cleanLogin;
-        String verifyBearer = AUTH_WEBVIEW_COOKIE.equals(authMode) ? cleanApi : cleanVerify;
+        String verifyCookie = AUTH_WEBVIEW_COOKIE.equals(authMode) ? cleanVerify : "";
+        String verifyBearer = AUTH_WEBVIEW_COOKIE.equals(authMode) ? "" : cleanVerify;
 
         return new Template(id, name, authMode, cleanLogin, successPattern,
-                verifyCookie, verifyBearer, verifyMethod, cleanApi, tools, true);
+                verifyCookie, verifyBearer, verifyMethod, "", "",
+                cleanApi, AUTH_WEBVIEW_COOKIE.equals(authMode) ? cleanApi : "",
+                "", false, "Authorization", "User-defined custom connection", tools, true);
     }
 
-    /**
-     * Pure JVM-testable login-completion detector for built-in WebView onPageFinished().
-     * Returns true ONLY when the URL is on the target domain (or matches successUrlPattern)
-     * and has left common login/signin/auth/2FA paths.
-     */
     public static boolean matchesSuccessUrl(@Nullable String loginUrl,
                                             @Nullable String successUrlPattern,
                                             @Nullable String verifyUrlCookie,
@@ -347,21 +398,12 @@ public final class ProviderTemplateRegistry {
                 && !curLower.startsWith("http://localhost:")) {
             return false;
         }
-
         URI curUri;
-        try {
-            curUri = URI.create(cur);
-        } catch (Exception e) {
-            return false;
-        }
+        try { curUri = URI.create(cur); } catch (Exception e) { return false; }
         String curHost = curUri.getHost() == null ? "" : curUri.getHost().toLowerCase(Locale.ROOT);
         String curPath = curUri.getPath() == null ? "/" : curUri.getPath().toLowerCase(Locale.ROOT);
-        if (curHost.isEmpty()) return false;
+        if (curHost.isEmpty() || isAuthPath(curPath)) return false;
 
-        // Still on an auth/login/challenge step -> NOT finished yet
-        if (isAuthPath(curPath)) return false;
-
-        // Exact verify cookie page hit (when not an auth path)
         if (verifyUrlCookie != null && !verifyUrlCookie.trim().isEmpty()) {
             try {
                 URI vUri = URI.create(verifyUrlCookie.trim());
@@ -373,13 +415,10 @@ public final class ProviderTemplateRegistry {
             } catch (Exception ignored) {}
         }
 
-        // Custom pattern check (host substring or regex starting with ^)
         if (successUrlPattern != null && !successUrlPattern.trim().isEmpty()) {
             String pat = successUrlPattern.trim();
             if (pat.startsWith("^")) {
-                try {
-                    return cur.matches(pat);
-                } catch (Exception ignored) {}
+                try { return cur.matches(pat); } catch (Exception ignored) {}
             } else {
                 String patLower = pat.toLowerCase(Locale.ROOT);
                 if (curHost.equals(patLower) || curHost.endsWith("." + patLower) || curLower.startsWith(patLower)) {
@@ -388,12 +427,9 @@ public final class ProviderTemplateRegistry {
             }
         }
 
-        // Fallback: same host as loginUrl and left auth path
         if (loginUrl != null && !loginUrl.trim().isEmpty()) {
             String loginHost = hostOf(loginUrl);
-            if (!loginHost.isEmpty() && (curHost.equals(loginHost) || curHost.endsWith("." + loginHost))) {
-                return true;
-            }
+            return !loginHost.isEmpty() && (curHost.equals(loginHost) || curHost.endsWith("." + loginHost));
         }
         return false;
     }
@@ -409,7 +445,7 @@ public final class ProviderTemplateRegistry {
         return false;
     }
 
-    /** Returns every tool exposed by currently CONNECTED providers (including custom templates). */
+    /** Returns ONLY tools actually compatible with the active connection's authentication type. */
     public static List<ConnectedTool> listConnectedTools(@NonNull Context context) {
         List<ConnectedTool> out = new ArrayList<>();
         ProviderConnectionStore store = new ProviderConnectionStore(context);
@@ -417,29 +453,30 @@ public final class ProviderTemplateRegistry {
             if (conn.status != ConnectionStatus.CONNECTED) continue;
             Template t = find(context, conn.providerId);
             String provName = t != null ? t.name : conn.providerId;
-            String baseUrl = (conn.baseUrl != null && !conn.baseUrl.isEmpty())
-                    ? conn.baseUrl
-                    : (t != null ? t.apiBaseUrl : "");
-            boolean isCookieRef = conn.credentialRef != null && conn.credentialRef.startsWith("fallback_session_");
-            String method = isCookieRef ? VERIFY_COOKIE_SESSION : VERIFY_BEARER_API;
+            boolean isCookie = conn.scopes != null && conn.scopes.contains("session:cookie");
+            String method = isCookie ? VERIFY_COOKIE_SESSION : VERIFY_BEARER_API;
+            String baseUrl = (t != null) ? t.baseUrlFor(isCookie) : (conn.baseUrl == null ? "" : conn.baseUrl);
+            if ((baseUrl == null || baseUrl.isEmpty()) && conn.baseUrl != null) baseUrl = conn.baseUrl;
+            boolean csrf = t != null && t.supportsCsrf;
+            String keyHdr = t != null ? t.apiKeyHeader : "Authorization";
             if (t != null && !t.toolsManifest.isEmpty()) {
                 for (ToolSpec spec : t.toolsManifest) {
-                    out.add(new ConnectedTool(conn.providerId, provName, baseUrl, method, spec));
+                    if (spec.allows(isCookie)) {
+                        out.add(new ConnectedTool(conn.providerId, provName, baseUrl, method, csrf, keyHdr, spec));
+                    }
                 }
-            } else {
+            } else if (!isCookie) {
                 String cleanId = safeId(conn.providerId);
-                out.add(new ConnectedTool(conn.providerId, provName, baseUrl, method,
-                        new ToolSpec(cleanId + "_list_models", "List models on " + provName, "GET", "/models")));
+                out.add(new ConnectedTool(conn.providerId, provName, baseUrl, method, false, "Authorization",
+                        new ToolSpec(cleanId + "_list_models", "List models on " + provName, "GET", "/models", SCOPE_BEARER_ONLY)));
             }
         }
         return out;
     }
 
-    /** Builds a ProviderDescriptor so custom connections seamlessly render in ProvidersConnectActivity. */
     public static ProviderDescriptor descriptorForCustom(@NonNull Template t, int iconRes) {
         return new ProviderDescriptor(
-                t.id,
-                t.name,
+                t.id, t.name,
                 t.authModeLabel() + (t.apiBaseUrl.isEmpty() ? "" : " · " + t.apiBaseUrl),
                 t.apiBaseUrl.isEmpty() ? t.loginUrl : t.apiBaseUrl,
                 "custom",
@@ -448,9 +485,7 @@ public final class ProviderTemplateRegistry {
                                 ? studio.ocean.app.providers.model.AuthStrategy.API_KEY
                                 : studio.ocean.app.providers.model.AuthStrategy.CUSTOM_ENDPOINT),
                 "API key, Bearer token, or WebView session cookie",
-                iconRes,
-                false,
-                null
+                iconRes, false, null
         );
     }
 
@@ -468,17 +503,6 @@ public final class ProviderTemplateRegistry {
         }
     }
 
-    private static String originOf(String url) {
-        try {
-            URI u = URI.create(url.trim());
-            if (u.getScheme() == null || u.getHost() == null) return "";
-            int port = u.getPort();
-            return u.getScheme() + "://" + u.getHost() + (port > 0 ? ":" + port : "");
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
     private static String stripTrailingSlash(String s) {
         if (s == null) return "";
         return s.endsWith("/") ? s.substring(0, s.length() - 1) : s;
@@ -491,292 +515,202 @@ public final class ProviderTemplateRegistry {
     private static Map<String, Template> buildBuiltins() {
         LinkedHashMap<String, Template> m = new LinkedHashMap<>();
 
-        m.put("github", new Template(
-                "github", "GitHub", AUTH_DEVICE_FLOW,
-                "https://github.com/login",
-                "github.com",
-                "https://github.com/settings/profile",
-                "https://api.github.com/user",
-                VERIFY_COOKIE_SESSION,
-                "https://api.github.com",
+        m.put("cloudflare", new Template(
+                "cloudflare", "Cloudflare", AUTH_OAUTH_PKCE,
+                "https://dash.cloudflare.com/login", "dash.cloudflare.com",
+                "https://dash.cloudflare.com/api/v4/user",
+                "https://api.cloudflare.com/client/v4/user/tokens/verify",
+                VERIFY_COOKIE_SESSION, "result", "",
+                "https://api.cloudflare.com/client/v4",
+                "https://dash.cloudflare.com/api/v4",
+                "https://mcp.cloudflare.com/mcp",
+                false, "Authorization",
+                "Dashboard cookies call dash.cloudflare.com/api/v4; API Tokens call api.cloudflare.com/client/v4; Official MCP uses OAuth 2.1.",
                 Arrays.asList(
-                        new ToolSpec("github_user_profile", "Fetch authenticated GitHub user profile", "GET", "/user"),
-                        new ToolSpec("github_list_repos", "List repositories for authenticated user", "GET", "/user/repos?per_page=30&sort=updated"),
-                        new ToolSpec("github_get_repo", "Inspect a GitHub repository", "GET", "/repos/{owner}/{repo}"),
-                        new ToolSpec("github_search_repos", "Search GitHub repositories", "GET", "/search/repositories?q={query}"),
-                        new ToolSpec("github_list_issues", "List open issues in a repository", "GET", "/repos/{owner}/{repo}/issues")
+                        new ToolSpec("cloudflare_verify_token", "Verify Cloudflare API token status", "GET", "/user/tokens/verify", SCOPE_BEARER_ONLY),
+                        new ToolSpec("cloudflare_user_info", "Read Cloudflare user metadata", "GET", "/user", SCOPE_BOTH),
+                        new ToolSpec("cloudflare_list_accounts", "List accessible Cloudflare accounts", "GET", "/accounts", SCOPE_BOTH),
+                        new ToolSpec("cloudflare_list_zones", "List Cloudflare DNS zones", "GET", "/zones", SCOPE_BOTH),
+                        new ToolSpec("cloudflare_list_workers", "List Workers scripts for an account", "GET", "/accounts/{account_id}/workers/scripts", SCOPE_BOTH)
                 ),
                 false
         ));
 
-        m.put("cloudflare", new Template(
-                "cloudflare", "Cloudflare", AUTH_OAUTH_PKCE,
-                "https://dash.cloudflare.com/login",
-                "dash.cloudflare.com",
-                "https://dash.cloudflare.com/",
-                "https://api.cloudflare.com/client/v4/user/tokens/verify",
-                VERIFY_COOKIE_SESSION,
-                "https://api.cloudflare.com/client/v4",
+        m.put("vercel", new Template(
+                "vercel", "Vercel", AUTH_API_KEY,
+                "https://vercel.com/login", "vercel.com",
+                "https://vercel.com/api/v2/user",
+                "https://api.vercel.com/v2/user",
+                VERIFY_COOKIE_SESSION, "user", "",
+                "https://api.vercel.com",
+                "https://vercel.com/api",
+                "https://mcp.vercel.com",
+                false, "Authorization",
+                "Web cookies call vercel.com/api/v2; Access Tokens call api.vercel.com; Official Vercel MCP uses RFC 9728 OAuth 2.1.",
                 Arrays.asList(
-                        new ToolSpec("cloudflare_verify_token", "Verify Cloudflare API token status", "GET", "/user/tokens/verify"),
-                        new ToolSpec("cloudflare_list_accounts", "List accessible Cloudflare accounts", "GET", "/accounts"),
-                        new ToolSpec("cloudflare_list_zones", "List Cloudflare DNS zones", "GET", "/zones"),
-                        new ToolSpec("cloudflare_list_workers", "List Workers scripts for an account", "GET", "/accounts/{account_id}/workers/scripts"),
-                        new ToolSpec("cloudflare_user_info", "Read Cloudflare user metadata", "GET", "/user")
+                        new ToolSpec("vercel_get_user", "Fetch authenticated Vercel user profile", "GET", "/v2/user", SCOPE_BOTH),
+                        new ToolSpec("vercel_list_projects", "List Vercel projects", "GET", "/v9/projects", SCOPE_BOTH),
+                        new ToolSpec("vercel_list_deployments", "List recent Vercel deployments", "GET", "/v6/deployments?limit=20", SCOPE_BOTH),
+                        new ToolSpec("vercel_list_teams", "List Vercel teams", "GET", "/v2/teams", SCOPE_BOTH)
+                ),
+                false
+        ));
+
+        m.put("roblox", new Template(
+                "roblox", "Roblox (Cookie + CSRF / Open Cloud)", AUTH_WEBVIEW_COOKIE,
+                "https://www.roblox.com/login", "www.roblox.com",
+                "https://users.roblox.com/v1/users/authenticated",
+                "https://apis.roblox.com/cloud/v2/universes",
+                VERIFY_COOKIE_SESSION, "id", "",
+                "https://apis.roblox.com",
+                "https://users.roblox.com",
+                "",
+                true, "x-api-key",
+                "RoStudio pattern: WebView captures .ROBLOSECURITY cookie, verifies JSON identity at users.roblox.com, and retries 403 POSTs with X-CSRF-TOKEN. Prefer Open Cloud x-api-key for uploads.",
+                Arrays.asList(
+                        new ToolSpec("roblox_authenticated_user", "Fetch signed-in Roblox account identity (id/name)", "GET", "/v1/users/authenticated", SCOPE_COOKIE_ONLY),
+                        new ToolSpec("roblox_user_presence", "Query Roblox user online presence (uses X-CSRF-TOKEN retry)", "POST", "https://presence.roblox.com/v1/presence/users", SCOPE_COOKIE_ONLY),
+                        new ToolSpec("roblox_cloud_universes", "List Roblox Open Cloud universes (requires Open Cloud x-api-key)", "GET", "/cloud/v2/universes", SCOPE_BEARER_ONLY)
+                ),
+                false
+        ));
+
+        m.put("github", new Template(
+                "github", "GitHub", AUTH_DEVICE_FLOW,
+                "https://github.com/login", "github.com",
+                "https://github.com/settings/profile",
+                "https://api.github.com/user",
+                VERIFY_BEARER_API, "login", "user-login",
+                "https://api.github.com",
+                "https://github.com",
+                "",
+                false, "Authorization",
+                "Note: api.github.com rejects browser cookies — REST API tools require a PAT or OAuth Device Flow. Web cookies verify github.com/settings/profile only.",
+                Arrays.asList(
+                        new ToolSpec("github_web_profile", "Fetch signed-in GitHub web profile HTML", "GET", "/settings/profile", SCOPE_COOKIE_ONLY),
+                        new ToolSpec("github_user_profile", "Fetch authenticated GitHub REST user profile", "GET", "/user", SCOPE_BEARER_ONLY),
+                        new ToolSpec("github_list_repos", "List repositories for authenticated user", "GET", "/user/repos?per_page=30&sort=updated", SCOPE_BEARER_ONLY),
+                        new ToolSpec("github_get_repo", "Inspect a GitHub repository", "GET", "/repos/{owner}/{repo}", SCOPE_BEARER_ONLY),
+                        new ToolSpec("github_search_repos", "Search GitHub repositories", "GET", "/search/repositories?q={query}", SCOPE_BEARER_ONLY),
+                        new ToolSpec("github_list_issues", "List open issues in a repository", "GET", "/repos/{owner}/{repo}/issues", SCOPE_BEARER_ONLY)
                 ),
                 false
         ));
 
         m.put("openai", new Template(
                 "openai", "OpenAI", AUTH_OAUTH_PKCE,
-                "https://chatgpt.com/auth/login",
-                "chatgpt.com",
-                "https://chatgpt.com/",
+                "https://chatgpt.com/auth/login", "chatgpt.com",
+                "https://chatgpt.com/api/auth/session",
                 "https://api.openai.com/v1/models",
-                VERIFY_BEARER_API,
+                VERIFY_BEARER_API, "user", "",
                 "https://api.openai.com/v1",
+                "https://chatgpt.com",
+                "",
+                false, "Authorization",
+                "api.openai.com/v1 requires OAuth (SIWC) or an API key. ChatGPT web cookies only verify chatgpt.com/api/auth/session (non-empty user required).",
                 Arrays.asList(
-                        new ToolSpec("openai_list_models", "List available OpenAI models", "GET", "/models"),
-                        new ToolSpec("openai_chat_completions", "Run OpenAI chat completion", "POST", "/chat/completions")
+                        new ToolSpec("openai_web_session", "Check ChatGPT web session status", "GET", "/api/auth/session", SCOPE_COOKIE_ONLY),
+                        new ToolSpec("openai_list_models", "List available OpenAI API models", "GET", "/models", SCOPE_BEARER_ONLY),
+                        new ToolSpec("openai_chat_completions", "Run OpenAI chat completion", "POST", "/chat/completions", SCOPE_BEARER_ONLY)
                 ),
                 false
         ));
 
         m.put("anthropic", new Template(
                 "anthropic", "Anthropic", AUTH_API_KEY,
-                "https://claude.ai/login",
-                "claude.ai",
-                "https://claude.ai/chats",
+                "", "", "",
                 "https://api.anthropic.com/v1/models",
-                VERIFY_BEARER_API,
-                "https://api.anthropic.com/v1",
+                VERIFY_BEARER_API, "data", "",
+                "https://api.anthropic.com/v1", "", "",
+                false, "x-api-key",
+                "Use an Anthropic API key (console.anthropic.com) or Claude Code CLI bridge.",
                 Arrays.asList(
-                        new ToolSpec("anthropic_list_models", "List available Anthropic models", "GET", "/models"),
-                        new ToolSpec("anthropic_messages", "Call Anthropic messages API", "POST", "/messages")
+                        new ToolSpec("anthropic_list_models", "List available Anthropic models", "GET", "/models", SCOPE_BEARER_ONLY),
+                        new ToolSpec("anthropic_messages", "Call Anthropic messages API", "POST", "/messages", SCOPE_BEARER_ONLY)
                 ),
                 false
         ));
 
         m.put("google", new Template(
                 "google", "Google Gemini", AUTH_API_KEY,
-                "https://accounts.google.com/",
-                "aistudio.google.com",
-                "https://aistudio.google.com/",
+                "", "", "",
                 "https://generativelanguage.googleapis.com/v1beta/models",
-                VERIFY_BEARER_API,
-                "https://generativelanguage.googleapis.com",
+                VERIFY_BEARER_API, "models", "",
+                "https://generativelanguage.googleapis.com", "", "",
+                false, "x-goog-api-key",
+                "Google browser cookies do not authorize the Gemini REST API. Use an API key from aistudio.google.com.",
+                Arrays.asList(new ToolSpec("google_list_models", "List Gemini models", "GET", "/v1beta/models", SCOPE_BEARER_ONLY)),
+                false
+        ));
+
+        // Honest Antigravity entries: NEVER probe marketing page https://antigravity.google/ as cookie auth!
+        String agNote = "Antigravity has no public third-party OAuth endpoint or browser-cookie API. Use the official agy CLI bridge, Ocean Gateway, or a Gemini API key.";
+        m.put("antigravity", new Template("antigravity", "Google Antigravity CLI", AUTH_OAUTH_PKCE, "", "", "", "", VERIFY_BEARER_API, "", "", "https://generativelanguage.googleapis.com", "", "", false, "x-goog-api-key", agNote, Collections.emptyList(), false));
+        m.put("antigravity_ide", new Template("antigravity_ide", "Google Antigravity IDE", AUTH_OAUTH_PKCE, "", "", "", "", VERIFY_BEARER_API, "", "", "", "", "", false, "Authorization", agNote, Collections.emptyList(), false));
+        m.put("antigravity_20", new Template("antigravity_20", "Google Antigravity Models", AUTH_OAUTH_PKCE, "", "", "", "", VERIFY_BEARER_API, "", "", "https://generativelanguage.googleapis.com", "", "", false, "x-goog-api-key", agNote, Collections.emptyList(), false));
+
+        m.put("kimi", new Template("kimi", "Kimi Code", AUTH_DEVICE_FLOW, "", "", "", "https://api.moonshot.cn/v1/models", VERIFY_BEARER_API, "data", "", "https://api.moonshot.cn/v1", "", "", false, "Authorization", "Use Kimi CLI login or Moonshot API key.",
                 Arrays.asList(
-                        new ToolSpec("google_list_models", "List Gemini models", "GET", "/v1beta/models")
-                ),
-                false
-        ));
+                        new ToolSpec("kimi_list_models", "List Moonshot Kimi models", "GET", "/models", SCOPE_BEARER_ONLY),
+                        new ToolSpec("kimi_chat_completions", "Run Kimi chat completion", "POST", "/chat/completions", SCOPE_BEARER_ONLY)
+                ), false));
 
-        m.put("antigravity", new Template(
-                "antigravity", "Google Antigravity CLI", AUTH_OAUTH_PKCE,
-                "https://antigravity.google",
-                "antigravity.google",
-                "https://antigravity.google/",
-                "https://generativelanguage.googleapis.com/v1beta/models",
-                VERIFY_BEARER_API,
-                "https://generativelanguage.googleapis.com",
-                Arrays.asList(new ToolSpec("antigravity_list_models", "List Antigravity models", "GET", "/v1beta/models")),
-                false
-        ));
-
-        m.put("antigravity_ide", new Template(
-                "antigravity_ide", "Google Antigravity IDE", AUTH_OAUTH_PKCE,
-                "https://antigravity.google",
-                "antigravity.google",
-                "https://antigravity.google/",
-                "https://generativelanguage.googleapis.com/v1beta/models",
-                VERIFY_BEARER_API,
-                "https://antigravity.google",
-                Arrays.asList(new ToolSpec("antigravity_ide_status", "Read Antigravity IDE status", "GET", "/")),
-                false
-        ));
-
-        m.put("antigravity_20", new Template(
-                "antigravity_20", "Google Antigravity Models", AUTH_OAUTH_PKCE,
-                "https://antigravity.google",
-                "antigravity.google",
-                "https://antigravity.google/",
-                "https://generativelanguage.googleapis.com/v1beta/models",
-                VERIFY_BEARER_API,
-                "https://generativelanguage.googleapis.com",
-                Arrays.asList(new ToolSpec("antigravity_20_list_models", "List Antigravity 2.0 models", "GET", "/v1beta/models")),
-                false
-        ));
-
-        m.put("kimi", new Template(
-                "kimi", "Kimi Code", AUTH_DEVICE_FLOW,
-                "https://kimi.moonshot.cn/",
-                "kimi.moonshot.cn",
-                "https://kimi.moonshot.cn/",
-                "https://api.moonshot.cn/v1/models",
-                VERIFY_BEARER_API,
-                "https://api.moonshot.cn/v1",
+        m.put("openrouter", new Template("openrouter", "OpenRouter", AUTH_API_KEY, "", "", "", "https://openrouter.ai/api/v1/auth/key", VERIFY_BEARER_API, "data", "", "https://openrouter.ai/api/v1", "", "", false, "Authorization", "Use an OpenRouter API key (openrouter.ai/keys).",
                 Arrays.asList(
-                        new ToolSpec("kimi_list_models", "List Moonshot Kimi models", "GET", "/models"),
-                        new ToolSpec("kimi_chat_completions", "Run Kimi chat completion", "POST", "/chat/completions")
-                ),
-                false
-        ));
+                        new ToolSpec("openrouter_list_models", "List OpenRouter routed models", "GET", "/models", SCOPE_BEARER_ONLY),
+                        new ToolSpec("openrouter_chat_completions", "Run OpenRouter chat completion", "POST", "/chat/completions", SCOPE_BEARER_ONLY)
+                ), false));
 
-        m.put("openrouter", new Template(
-                "openrouter", "OpenRouter", AUTH_API_KEY,
-                "https://openrouter.ai/keys",
-                "openrouter.ai",
-                "https://openrouter.ai/settings",
-                "https://openrouter.ai/api/v1/auth/key",
-                VERIFY_BEARER_API,
-                "https://openrouter.ai/api/v1",
+        m.put("groq", new Template("groq", "Groq", AUTH_API_KEY, "", "", "", "https://api.groq.com/openai/v1/models", VERIFY_BEARER_API, "data", "", "https://api.groq.com/openai/v1", "", "", false, "Authorization", "Use a Groq API key (console.groq.com/keys).",
                 Arrays.asList(
-                        new ToolSpec("openrouter_list_models", "List OpenRouter routed models", "GET", "/models"),
-                        new ToolSpec("openrouter_chat_completions", "Run OpenRouter chat completion", "POST", "/chat/completions")
-                ),
-                false
-        ));
+                        new ToolSpec("groq_list_models", "List Groq LPU models", "GET", "/models", SCOPE_BEARER_ONLY),
+                        new ToolSpec("groq_chat_completions", "Run Groq chat completion", "POST", "/chat/completions", SCOPE_BEARER_ONLY)
+                ), false));
 
-        m.put("groq", new Template(
-                "groq", "Groq", AUTH_API_KEY,
-                "https://console.groq.com/keys",
-                "console.groq.com",
-                "https://console.groq.com/keys",
-                "https://api.groq.com/openai/v1/models",
-                VERIFY_BEARER_API,
-                "https://api.groq.com/openai/v1",
+        m.put("mistral", new Template("mistral", "Mistral AI", AUTH_API_KEY, "", "", "", "https://api.mistral.ai/v1/models", VERIFY_BEARER_API, "data", "", "https://api.mistral.ai/v1", "", "", false, "Authorization", "Use a Mistral API key (console.mistral.ai).",
                 Arrays.asList(
-                        new ToolSpec("groq_list_models", "List Groq LPU models", "GET", "/models"),
-                        new ToolSpec("groq_chat_completions", "Run Groq chat completion", "POST", "/chat/completions")
-                ),
-                false
-        ));
+                        new ToolSpec("mistral_list_models", "List Mistral models", "GET", "/models", SCOPE_BEARER_ONLY),
+                        new ToolSpec("mistral_chat_completions", "Run Mistral chat completion", "POST", "/chat/completions", SCOPE_BEARER_ONLY)
+                ), false));
 
-        m.put("mistral", new Template(
-                "mistral", "Mistral AI", AUTH_API_KEY,
-                "https://console.mistral.ai/",
-                "console.mistral.ai",
-                "https://console.mistral.ai/",
-                "https://api.mistral.ai/v1/models",
-                VERIFY_BEARER_API,
-                "https://api.mistral.ai/v1",
+        m.put("deepseek", new Template("deepseek", "DeepSeek", AUTH_API_KEY, "", "", "", "https://api.deepseek.com/models", VERIFY_BEARER_API, "data", "", "https://api.deepseek.com/v1", "", "", false, "Authorization", "Use a DeepSeek API key (platform.deepseek.com).",
                 Arrays.asList(
-                        new ToolSpec("mistral_list_models", "List Mistral models", "GET", "/models"),
-                        new ToolSpec("mistral_chat_completions", "Run Mistral chat completion", "POST", "/chat/completions")
-                ),
-                false
-        ));
+                        new ToolSpec("deepseek_list_models", "List DeepSeek models", "GET", "/models", SCOPE_BEARER_ONLY),
+                        new ToolSpec("deepseek_chat_completions", "Run DeepSeek chat completion", "POST", "/chat/completions", SCOPE_BEARER_ONLY)
+                ), false));
 
-        m.put("deepseek", new Template(
-                "deepseek", "DeepSeek", AUTH_API_KEY,
-                "https://platform.deepseek.com/",
-                "platform.deepseek.com",
-                "https://platform.deepseek.com/",
-                "https://api.deepseek.com/models",
-                VERIFY_BEARER_API,
-                "https://api.deepseek.com/v1",
+        m.put("xai", new Template("xai", "xAI", AUTH_API_KEY, "", "", "", "https://api.x.ai/v1/models", VERIFY_BEARER_API, "data", "", "https://api.x.ai/v1", "", "", false, "Authorization", "Use an xAI API key (console.x.ai).",
                 Arrays.asList(
-                        new ToolSpec("deepseek_list_models", "List DeepSeek models", "GET", "/models"),
-                        new ToolSpec("deepseek_chat_completions", "Run DeepSeek chat completion", "POST", "/chat/completions")
-                ),
-                false
-        ));
+                        new ToolSpec("xai_list_models", "List Grok models", "GET", "/models", SCOPE_BEARER_ONLY),
+                        new ToolSpec("xai_chat_completions", "Run Grok chat completion", "POST", "/chat/completions", SCOPE_BEARER_ONLY)
+                ), false));
 
-        m.put("xai", new Template(
-                "xai", "xAI", AUTH_API_KEY,
-                "https://console.x.ai/",
-                "console.x.ai",
-                "https://console.x.ai/",
-                "https://api.x.ai/v1/models",
-                VERIFY_BEARER_API,
-                "https://api.x.ai/v1",
+        m.put("perplexity", new Template("perplexity", "Perplexity", AUTH_API_KEY, "", "", "", "", VERIFY_BEARER_API, "", "", "https://api.perplexity.ai", "", "", false, "Authorization", "Use a Perplexity API key (perplexity.ai/settings/api).",
+                Arrays.asList(new ToolSpec("perplexity_chat_completions", "Run Perplexity search-augmented chat", "POST", "/chat/completions", SCOPE_BEARER_ONLY)), false));
+
+        m.put("together", new Template("together", "Together AI", AUTH_API_KEY, "", "", "", "https://api.together.xyz/v1/models", VERIFY_BEARER_API, "", "", "https://api.together.xyz/v1", "", "", false, "Authorization", "Use a Together AI API key.",
                 Arrays.asList(
-                        new ToolSpec("xai_list_models", "List Grok models", "GET", "/models"),
-                        new ToolSpec("xai_chat_completions", "Run Grok chat completion", "POST", "/chat/completions")
-                ),
-                false
-        ));
+                        new ToolSpec("together_list_models", "List Together AI models", "GET", "/models", SCOPE_BEARER_ONLY),
+                        new ToolSpec("together_chat_completions", "Run Together AI chat completion", "POST", "/chat/completions", SCOPE_BEARER_ONLY)
+                ), false));
 
-        m.put("perplexity", new Template(
-                "perplexity", "Perplexity", AUTH_API_KEY,
-                "https://www.perplexity.ai/settings/api",
-                "perplexity.ai",
-                "https://www.perplexity.ai/settings/api",
-                "https://api.perplexity.ai/chat/completions",
-                VERIFY_BEARER_API,
-                "https://api.perplexity.ai",
-                Arrays.asList(new ToolSpec("perplexity_chat_completions", "Run Perplexity search-augmented chat", "POST", "/chat/completions")),
-                false
-        ));
-
-        m.put("together", new Template(
-                "together", "Together AI", AUTH_API_KEY,
-                "https://api.together.xyz/",
-                "api.together.xyz",
-                "https://api.together.xyz/",
-                "https://api.together.xyz/v1/models",
-                VERIFY_BEARER_API,
-                "https://api.together.xyz/v1",
+        m.put("fireworks", new Template("fireworks", "Fireworks AI", AUTH_API_KEY, "", "", "", "https://api.fireworks.ai/inference/v1/models", VERIFY_BEARER_API, "data", "", "https://api.fireworks.ai/inference/v1", "", "", false, "Authorization", "Use a Fireworks AI API key.",
                 Arrays.asList(
-                        new ToolSpec("together_list_models", "List Together AI models", "GET", "/models"),
-                        new ToolSpec("together_chat_completions", "Run Together AI chat completion", "POST", "/chat/completions")
-                ),
-                false
-        ));
+                        new ToolSpec("fireworks_list_models", "List Fireworks AI models", "GET", "/models", SCOPE_BEARER_ONLY),
+                        new ToolSpec("fireworks_chat_completions", "Run Fireworks AI chat completion", "POST", "/chat/completions", SCOPE_BEARER_ONLY)
+                ), false));
 
-        m.put("fireworks", new Template(
-                "fireworks", "Fireworks AI", AUTH_API_KEY,
-                "https://fireworks.ai/",
-                "fireworks.ai",
-                "https://fireworks.ai/",
-                "https://api.fireworks.ai/inference/v1/models",
-                VERIFY_BEARER_API,
-                "https://api.fireworks.ai/inference/v1",
+        m.put("cohere", new Template("cohere", "Cohere", AUTH_API_KEY, "", "", "", "https://api.cohere.com/v2/models", VERIFY_BEARER_API, "models", "", "https://api.cohere.com/v2", "", "", false, "Authorization", "Use a Cohere API key.",
+                Arrays.asList(new ToolSpec("cohere_list_models", "List Cohere models", "GET", "/models", SCOPE_BEARER_ONLY)), false));
+
+        m.put("azure-openai", new Template("azure-openai", "Azure OpenAI", AUTH_API_KEY, "", "", "", "", VERIFY_BEARER_API, "", "", "https://YOUR-RESOURCE.openai.azure.com", "", "", false, "api-key", "Use an Azure OpenAI deployment key + URL.",
+                Arrays.asList(new ToolSpec("azure_chat_completions", "Call Azure OpenAI deployment", "POST", "/chat/completions", SCOPE_BEARER_ONLY)), false));
+
+        m.put("custom", new Template("custom", "OpenAI-Compatible Gateway (/v1)", AUTH_API_KEY, "", "", "", "", VERIFY_BEARER_API, "data", "", "https://api.example.com/v1", "", "", false, "Authorization", "Any OpenAI-compatible /v1 gateway.",
                 Arrays.asList(
-                        new ToolSpec("fireworks_list_models", "List Fireworks AI models", "GET", "/models"),
-                        new ToolSpec("fireworks_chat_completions", "Run Fireworks AI chat completion", "POST", "/chat/completions")
-                ),
-                false
-        ));
-
-        m.put("cohere", new Template(
-                "cohere", "Cohere", AUTH_API_KEY,
-                "https://dashboard.cohere.com/",
-                "dashboard.cohere.com",
-                "https://dashboard.cohere.com/",
-                "https://api.cohere.com/v2/models",
-                VERIFY_BEARER_API,
-                "https://api.cohere.com/v2",
-                Arrays.asList(new ToolSpec("cohere_list_models", "List Cohere models", "GET", "/models")),
-                false
-        ));
-
-        m.put("azure-openai", new Template(
-                "azure-openai", "Azure OpenAI", AUTH_API_KEY,
-                "https://portal.azure.com/",
-                "portal.azure.com",
-                "https://portal.azure.com/",
-                "",
-                VERIFY_BEARER_API,
-                "https://YOUR-RESOURCE.openai.azure.com",
-                Arrays.asList(new ToolSpec("azure_chat_completions", "Call Azure OpenAI deployment", "POST", "/chat/completions")),
-                false
-        ));
-
-        m.put("custom", new Template(
-                "custom", "OpenAI-Compatible Gateway (/v1)", AUTH_API_KEY,
-                "",
-                "",
-                "",
-                "",
-                VERIFY_BEARER_API,
-                "https://api.example.com/v1",
-                Arrays.asList(
-                        new ToolSpec("custom_list_models", "List models on OpenAI-compatible gateway", "GET", "/models"),
-                        new ToolSpec("custom_chat_completions", "Send chat completion to OpenAI-compatible gateway", "POST", "/chat/completions")
-                ),
-                false
-        ));
+                        new ToolSpec("custom_list_models", "List models on OpenAI-compatible gateway", "GET", "/models", SCOPE_BEARER_ONLY),
+                        new ToolSpec("custom_chat_completions", "Send chat completion to OpenAI-compatible gateway", "POST", "/chat/completions", SCOPE_BEARER_ONLY)
+                ), false));
 
         return Collections.unmodifiableMap(m);
     }

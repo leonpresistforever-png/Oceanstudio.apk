@@ -274,17 +274,28 @@ public final class SessionCookieFallback {
 
     /** Backwards-compatible auto-detect overload. */
     public static VerifyResult verifyLive(String verifyUrl, String credential) {
-        return verifyLive(verifyUrl, credential, null);
+        return verifyLive(verifyUrl, credential, null, null, null);
+    }
+
+    /** Backwards-compatible 3-arg overload. */
+    public static VerifyResult verifyLive(String verifyUrl, String credential, @Nullable String verifyMethod) {
+        return verifyLive(verifyUrl, credential, verifyMethod, null, null);
     }
 
     /**
      * Real authenticated verification probe distinguishing:
-     *  - cookie_session: sends Cookie: header, expects HTTP 200 (no 3xx redirect to /login, no HTML login form).
-     *  - bearer_api: sends Authorization: Bearer <token>, expects 2xx JSON with no error/success=false.
+     *  - cookie_session: sends Cookie: header, expects HTTP 200 (no 3xx redirect, no HTML login form,
+     *    no empty JSON {}, and requires verifyJsonKey or verifyHtmlMarker when supplied!).
+     *  - bearer_api: sends Authorization: Bearer <token>, expects 2xx JSON with no error/success=false
+     *    and requires verifyJsonKey when supplied.
      */
-    public static VerifyResult verifyLive(String verifyUrl, String credential, @Nullable String verifyMethod) {
+    public static VerifyResult verifyLive(String verifyUrl,
+                                          String credential,
+                                          @Nullable String verifyMethod,
+                                          @Nullable String verifyJsonKey,
+                                          @Nullable String verifyHtmlMarker) {
         if (verifyUrl == null || verifyUrl.trim().isEmpty()) {
-            return new VerifyResult(false, 0, "Verification endpoint URL is required (https://...).");
+            return new VerifyResult(false, 0, "This provider has no verifiable session endpoint. Use its API key, OAuth, or official CLI.");
         }
         String urlStr = verifyUrl.trim();
         String lowerUrl = urlStr.toLowerCase(Locale.ROOT);
@@ -316,7 +327,7 @@ public final class SessionCookieFallback {
             conn.setReadTimeout(12000);
             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) OceanStudio/1.4");
             if (cookieMode) {
-                conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8");
+                conn.setRequestProperty("Accept", "application/json,text/html,application/xhtml+xml;q=0.9,*/*;q=0.8");
                 conn.setRequestProperty("Cookie", clean);
             } else {
                 conn.setRequestProperty("Accept", "application/json");
@@ -342,35 +353,53 @@ public final class SessionCookieFallback {
             boolean looksHtml = contentType.contains("text/html")
                     || bodyLower.startsWith("<!doctype html")
                     || bodyLower.startsWith("<html");
+            boolean hasJsonKey = verifyJsonKey != null && !verifyJsonKey.trim().isEmpty();
+            boolean hasHtmlMarker = verifyHtmlMarker != null && !verifyHtmlMarker.trim().isEmpty();
 
             if (cookieMode) {
                 if (looksHtml) {
                     if (isHtmlLoginPage(body)) {
                         return new VerifyResult(false, code, "Rejected: response looks like an unauthenticated login/challenge page.");
                     }
+                    if (hasHtmlMarker && !matchesHtmlMarker(body, verifyHtmlMarker.trim())) {
+                        return new VerifyResult(false, code, "Rejected: authenticated identity marker '" + verifyHtmlMarker.trim() + "' missing from page.");
+                    }
                     return new VerifyResult(true, code, "Verified authenticated web session (HTTP " + code + ") on " + url.getHost() + ".");
                 }
                 if (contentType.contains("json") || bodyTrim.startsWith("{")) {
                     JSONObject obj = new JSONObject(bodyTrim);
+                    if (obj.length() == 0) {
+                        return new VerifyResult(false, code, "Rejected: endpoint returned empty JSON {} (not signed in).");
+                    }
                     if (obj.has("success") && !obj.optBoolean("success", false)) {
                         return new VerifyResult(false, code, "Rejected: session API returned success=false.");
                     }
                     if (obj.has("error") && !obj.isNull("error")) {
                         return new VerifyResult(false, code, "Rejected: session API returned an error payload.");
                     }
+                    if (hasJsonKey && (!obj.has(verifyJsonKey.trim()) || obj.isNull(verifyJsonKey.trim()))) {
+                        return new VerifyResult(false, code, "Rejected: missing authenticated field '" + verifyJsonKey.trim() + "' in JSON.");
+                    }
+                    return new VerifyResult(true, code, "Verified JSON session identity (HTTP " + code + ") with " + url.getHost() + ".");
                 }
-                return new VerifyResult(true, code, "Verified cookie session (HTTP " + code + ") with " + url.getHost() + ".");
+                return new VerifyResult(false, code, "Rejected: unexpected non-JSON/non-HTML response.");
             } else {
                 if (looksHtml) {
                     return new VerifyResult(false, code, "Rejected: Bearer API endpoint returned HTML instead of JSON.");
                 }
                 if (contentType.contains("json") || bodyTrim.startsWith("{")) {
                     JSONObject obj = new JSONObject(bodyTrim);
+                    if (obj.length() == 0) {
+                        return new VerifyResult(false, code, "Rejected: API returned empty JSON {}.");
+                    }
                     if (obj.has("success") && !obj.optBoolean("success", false)) {
                         return new VerifyResult(false, code, "Rejected: API returned success=false.");
                     }
                     if (obj.has("error") && !obj.isNull("error")) {
                         return new VerifyResult(false, code, "Rejected: API returned an error payload.");
+                    }
+                    if (hasJsonKey && (!obj.has(verifyJsonKey.trim()) || obj.isNull(verifyJsonKey.trim()))) {
+                        return new VerifyResult(false, code, "Rejected: missing expected field '" + verifyJsonKey.trim() + "' in API response.");
                     }
                 }
                 return new VerifyResult(true, code, "Verified Bearer API token (HTTP " + code + ") with " + url.getHost() + ".");
@@ -380,6 +409,15 @@ public final class SessionCookieFallback {
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    static boolean matchesHtmlMarker(String html, String marker) {
+        if (html == null || marker == null || marker.isEmpty()) return false;
+        if ("user-login".equalsIgnoreCase(marker)) {
+            return Pattern.compile("name\\s*=\\s*[\"']user-login[\"'][^>]*content\\s*=\\s*[\"']([^\"']+)[\"']",
+                    Pattern.CASE_INSENSITIVE).matcher(html).find();
+        }
+        return html.toLowerCase(Locale.ROOT).contains(marker.toLowerCase(Locale.ROOT));
     }
 
     static boolean isHtmlLoginPage(@Nullable String html) {
@@ -410,7 +448,7 @@ public final class SessionCookieFallback {
                 : (tmpl != null ? tmpl.successUrlPattern : "");
         String resolvedApi = (apiBaseUrl != null && !apiBaseUrl.trim().isEmpty())
                 ? apiBaseUrl.trim()
-                : (tmpl != null ? tmpl.apiBaseUrl : "");
+                : (tmpl != null ? tmpl.baseUrlFor(true) : "");
 
         Intent intent = new Intent(ctx, BrowserActivity.class);
         intent.putExtra(BrowserActivity.EXTRA_INITIAL_URL, loginUrl);
@@ -421,6 +459,10 @@ public final class SessionCookieFallback {
         intent.putExtra(BrowserActivity.EXTRA_AUTH_VERIFY_METHOD, ProviderTemplateRegistry.VERIFY_COOKIE_SESSION);
         intent.putExtra(BrowserActivity.EXTRA_AUTH_API_BASE_URL, resolvedApi);
         intent.putExtra(BrowserActivity.EXTRA_AUTH_OPT_IN_MIRROR, optInAuthJson);
+        if (tmpl != null) {
+            intent.putExtra(BrowserActivity.EXTRA_AUTH_VERIFY_JSON_KEY, tmpl.verifyJsonKey);
+            intent.putExtra(BrowserActivity.EXTRA_AUTH_VERIFY_HTML_MARKER, tmpl.verifyHtmlMarker);
+        }
         return intent;
     }
 
@@ -613,8 +655,10 @@ public final class SessionCookieFallback {
             verifyBtn.setEnabled(false);
             status.setTextColor(TEXT_MUTED);
             status.setText("Verifying live (" + mode + ", no redirects accepted)…");
+            final String vJsonKey = tmpl != null ? tmpl.verifyJsonKey : "";
+            final String vHtmlMarker = tmpl != null ? tmpl.verifyHtmlMarker : "";
             new Thread(() -> {
-                VerifyResult res = verifyLive(vUrl, clean, mode);
+                VerifyResult res = verifyLive(vUrl, clean, mode, vJsonKey, vHtmlMarker);
                 activity.runOnUiThread(() -> {
                     if (!res.ok) {
                         verifyBtn.setEnabled(ack.isChecked());

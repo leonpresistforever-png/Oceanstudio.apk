@@ -638,12 +638,26 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
 
         ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.find(this, desc.id);
 
+        if (tmpl != null && !tmpl.authNote.isEmpty()) {
+            TextView note = new TextView(this);
+            note.setText(tmpl.authNote);
+            note.setTextColor(getColor(R.color.ocean_muted));
+            note.setTextSize(11.5f);
+            note.setBackgroundResource(R.drawable.auth_field_background);
+            int np = (int) (10 * density);
+            note.setPadding(np, np, np, np);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            nlp.bottomMargin = (int) (12 * density);
+            sheet.addView(note, nlp);
+        }
+
         if (isConnected) {
             // Active connection details
             sheet.addView(buildConnectionInfoBlock(desc, activeConn, density));
             sheet.addView(buildQuotaBlock(activeConn, density));
             if (tmpl != null && !tmpl.toolsManifest.isEmpty()) {
-                sheet.addView(buildToolsBlock(tmpl, density));
+                sheet.addView(buildToolsBlock(tmpl, activeConn, density));
             }
             sheet.addView(buildModelsBlock(desc, activeConn, density));
 
@@ -661,6 +675,12 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                     } catch (Exception error) { runOnUiThread(() -> Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show()); }
                 }, "ocean-gateway-quota").start());
                 sheet.addView(refreshQuota);
+            }
+
+            if (tmpl != null && !tmpl.mcpEndpoint.isEmpty()) {
+                Button mcpBtn = createSecondaryButton("Open Official Remote MCP (" + tmpl.name + ")", density);
+                mcpBtn.setOnClickListener(v -> { dialog.dismiss(); openOfficialMcp(tmpl); });
+                sheet.addView(mcpBtn);
             }
 
             Button editBtn = createSecondaryButton("Configure Settings", density);
@@ -682,7 +702,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             sheet.addView(disconnectBtn);
 
         } else {
-            // Connect choices (OAuth / Device Flow / Gateway remain primary)
+            // Connect choices (OAuth / Device Flow / Gateway / Official MCP remain primary)
             TextView chooseLabel = new TextView(this);
             chooseLabel.setText("CHOOSE CONNECTION STRATEGY");
             chooseLabel.setTextColor(getColor(R.color.ocean_muted));
@@ -700,7 +720,13 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 sheet.addView(directBtn);
             }
 
-            if (tmpl != null && !tmpl.loginUrl.isEmpty()) {
+            if (tmpl != null && !tmpl.mcpEndpoint.isEmpty()) {
+                Button mcpBtn = createSecondaryButton("Connect Official Remote MCP (OAuth 2.1)", density);
+                mcpBtn.setOnClickListener(v -> { dialog.dismiss(); openOfficialMcp(tmpl); });
+                sheet.addView(mcpBtn);
+            }
+
+            if (tmpl != null && !tmpl.loginUrl.isEmpty() && !tmpl.verifyUrlCookie.isEmpty()) {
                 Button webViewBtn = tmplIsCustomWebViewOnly(tmpl)
                         ? createPrimaryButton("Sign In via Built-In WebView", density)
                         : createSecondaryButton("Sign In via Built-In WebView", density);
@@ -735,7 +761,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 sheet.addView(apiBtn);
             }
 
-            if (tmpl != null && (!tmpl.loginUrl.isEmpty() || !tmpl.apiBaseUrl.isEmpty())) {
+            if (tmpl != null && (!tmpl.verifyUrlCookie.isEmpty() || !tmpl.verifyUrlBearer.isEmpty())) {
                 Button fallbackBtn = createSecondaryButton("Manual Cookie / Token Backup", density);
                 fallbackBtn.setOnClickListener(v -> {
                     dialog.dismiss();
@@ -774,6 +800,26 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             window.setAttributes(wlp);
         }
         dialog.show();
+    }
+
+    private void openOfficialMcp(ProviderTemplateRegistry.Template tmpl) {
+        studio.ocean.app.mcp.McpClientManager mgr = studio.ocean.app.mcp.McpClientManager.getInstance(this);
+        boolean exists = false;
+        for (studio.ocean.app.mcp.McpServerConfig s : mgr.listServers()) {
+            if (tmpl.mcpEndpoint.equalsIgnoreCase(s.endpointUrl)) { exists = true; break; }
+        }
+        if (!exists) {
+            studio.ocean.app.mcp.McpServerConfig cfg = new studio.ocean.app.mcp.McpServerConfig(
+                    tmpl.name + " Official MCP",
+                    studio.ocean.app.mcp.McpTransportType.STREAMABLE_HTTP
+            );
+            cfg.endpointUrl = tmpl.mcpEndpoint;
+            mgr.updateServerInStore(cfg);
+        }
+        Intent intent = new Intent(this, studio.ocean.app.PluginCenterActivity.class);
+        intent.putExtra("hub_section", "mcps");
+        startActivity(intent);
+        Toast.makeText(this, "Tap Connect on " + tmpl.name + " Official MCP to run OAuth 2.1", Toast.LENGTH_LONG).show();
     }
 
     private View buildConnectionInfoBlock(ProviderDescriptor desc, ProviderConnection conn, float density) {
@@ -839,7 +885,8 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         return tmpl != null && tmpl.isCustom && ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(tmpl.authMode);
     }
 
-    private View buildToolsBlock(ProviderTemplateRegistry.Template tmpl, float density) {
+    private View buildToolsBlock(ProviderTemplateRegistry.Template tmpl, ProviderConnection conn, float density) {
+        boolean isCookie = conn != null && conn.scopes != null && conn.scopes.contains("session:cookie");
         LinearLayout block = new LinearLayout(this);
         block.setOrientation(LinearLayout.VERTICAL);
         block.setBackgroundResource(R.drawable.auth_field_background);
@@ -850,8 +897,13 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         lp.bottomMargin = (int) (12 * density);
         block.setLayoutParams(lp);
 
+        int activeCount = 0;
+        for (ProviderTemplateRegistry.ToolSpec spec : tmpl.toolsManifest) {
+            if (spec.allows(isCookie)) activeCount++;
+        }
+
         TextView label = new TextView(this);
-        label.setText("EXPOSED TOOLS / MCP (" + tmpl.toolsManifest.size() + ")");
+        label.setText("EXPOSED TOOLS / MCP (" + activeCount + " active / " + tmpl.toolsManifest.size() + " total)");
         label.setTextColor(getColor(R.color.ocean_muted));
         label.setTextSize(11f);
         label.setTypeface(null, Typeface.BOLD);
@@ -859,10 +911,12 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         block.addView(label);
 
         for (ProviderTemplateRegistry.ToolSpec spec : tmpl.toolsManifest) {
+            boolean enabled = spec.allows(isCookie);
             TextView line = new TextView(this);
-            line.setText("• " + spec.name + "  [" + spec.method + " " + (spec.path.isEmpty() ? "/" : spec.path) + "]");
-            line.setTextColor(getColor(R.color.ocean_ink));
-            line.setTextSize(11.5f);
+            String badge = enabled ? "[ACTIVE]" : (isCookie ? "[NEEDS API/OAUTH]" : "[COOKIE ONLY]");
+            line.setText((enabled ? "✓ " : "○ ") + spec.name + "  " + badge);
+            line.setTextColor(getColor(enabled ? R.color.ocean_ink : R.color.ocean_muted));
+            line.setTextSize(11f);
             line.setTypeface(Typeface.MONOSPACE);
             line.setPadding(0, (int) (2 * density), 0, (int) (2 * density));
             block.addView(line);

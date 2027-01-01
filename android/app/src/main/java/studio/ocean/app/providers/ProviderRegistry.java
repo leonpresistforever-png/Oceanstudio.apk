@@ -35,6 +35,8 @@ public final class ProviderRegistry {
     public static final String ID_AZURE = "azure-openai";
     public static final String ID_CLOUDFLARE = "cloudflare";
     public static final String ID_GITHUB = "github";
+    public static final String ID_VERCEL = "vercel";
+    public static final String ID_ROBLOX = "roblox";
     public static final String ID_LOCAL = "local";
     public static final String ID_CUSTOM = OceanByokManager.PROVIDER_CUSTOM;
 
@@ -338,7 +340,35 @@ public final class ProviderRegistry {
                 null
         ));
 
-        // 18. Custom Endpoint
+        // 18. Vercel (REST Access Token, WebView Cookie, or Official MCP OAuth 2.1)
+        list.add(new ProviderDescriptor(
+                ID_VERCEL,
+                "Vercel",
+                "Access token · WebView session · Official MCP (mcp.vercel.com)",
+                "https://api.vercel.com",
+                "vercel-api",
+                Arrays.asList(AuthStrategy.API_KEY, AuthStrategy.CUSTOM_ENDPOINT),
+                "Vercel Access Token or sign in via Built-In WebView",
+                R.drawable.ic_ports,
+                false,
+                null
+        ));
+
+        // 19. Roblox (RoStudio .ROBLOSECURITY + X-CSRF-TOKEN or Open Cloud x-api-key)
+        list.add(new ProviderDescriptor(
+                ID_ROBLOX,
+                "Roblox",
+                "WebView .ROBLOSECURITY + X-CSRF-TOKEN · Open Cloud x-api-key",
+                "https://users.roblox.com",
+                "roblox-studio",
+                Arrays.asList(AuthStrategy.CUSTOM_ENDPOINT, AuthStrategy.API_KEY),
+                "Open Cloud API Key (x-api-key) or Built-In WebView Cookie Login",
+                R.drawable.ic_spark,
+                false,
+                null
+        ));
+
+        // 20. Custom Endpoint
         list.add(new ProviderDescriptor(
                 ID_CUSTOM,
                 "Custom Endpoint",
