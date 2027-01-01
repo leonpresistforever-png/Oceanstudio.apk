@@ -4,10 +4,8 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -29,10 +27,16 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.json.JSONObject;
+import studio.ocean.app.browser.BrowserActivity;
+import studio.ocean.app.mcp.OceanMcpHostService;
 import studio.ocean.app.providers.ProviderRegistry;
+import studio.ocean.app.providers.ProviderTemplateRegistry;
 import studio.ocean.app.providers.model.AuthStrategy;
 import studio.ocean.app.providers.model.ConnectionStatus;
 import studio.ocean.app.providers.model.ProviderConnection;
@@ -43,14 +47,16 @@ import studio.ocean.app.providers.state.CredentialVault;
 import studio.ocean.app.providers.state.ProviderConnectionStore;
 
 /**
- * User-initiated, opt-in manual login-cookie / session-token fallback connector.
+ * Built-in WebView session capture + secondary manual login-cookie / Bearer token connector.
  *
  * Strict privacy & verification contract:
- *  - Displays a prominent red risk warning and requires explicit acknowledgement before saving.
- *  - Performs a real HTTPS verification probe with redirects disabled (302->login is rejected).
- *  - Fails closed if the server returns non-2xx, HTML login content, or invalid JSON.
+ *  - Opens official login pages inside Ocean's EXISTING built-in BrowserActivity (never Intent.ACTION_VIEW).
+ *  - Captures cookies directly from CookieManager.getInstance().getCookie() + flush() on user action.
+ *  - Strips accidental whitespace/line breaks on manual paste (no CRLF left in headers).
+ *  - Live verification distinguishes Cookie Session (web HTML/JSON, rejects 3xx/login forms) vs Bearer API.
  *  - Encrypts credentials strictly on-device via Android Keystore AES-256-GCM (CredentialVault).
- *  - Never logs cookie values, never writes plaintext cookies to auth.json, never transmits elsewhere.
+ *  - Mirrors sealed v2_gcm ciphertext to ~/auth.json (0600) ONLY when user opts in.
+ *  - Never logs cookie or token values.
  */
 public final class SessionCookieFallback {
     private static final int BG_SHEET = 0xFF101619;
@@ -63,6 +69,13 @@ public final class SessionCookieFallback {
     private static final int TEXT_PRIMARY = 0xFFF1F5F7;
     private static final int TEXT_MUTED = 0xFF8C9AA2;
     private static final int TEXT_ON_MINT = 0xFF052019;
+
+    private static final Pattern PASSWORD_INPUT_PATTERN =
+            Pattern.compile("<input[^>]*type\\s*=\\s*[\"']?password", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LOGIN_TITLE_PATTERN =
+            Pattern.compile("<title[^>]*>[^<]*(sign\\s*in|log\\s*in|login|create\\s+account|just\\s+a\\s+moment)[^<]*</title>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LOGIN_FORM_ACTION_PATTERN =
+            Pattern.compile("<form[^>]*action\\s*=\\s*[\"'][^\"']*(/login|/signin|/sign-in|/session|/auth)[^\"']*[\"']", Pattern.CASE_INSENSITIVE);
 
     public static final class VerifyResult {
         public final boolean ok;
@@ -93,16 +106,30 @@ public final class SessionCookieFallback {
 
     /** Applies Cookie or Authorization: Bearer header from encrypted fallback storage onto an outgoing HTTPS request. */
     public static boolean applyAuthHeader(Context ctx, String targetId, HttpURLConnection conn) {
+        return applyAuthHeader(ctx, targetId, conn, null);
+    }
+
+    public static boolean applyAuthHeader(Context ctx, String targetId, HttpURLConnection conn, @Nullable String verifyMethod) {
         String clean = sanitizeCredential(getDecryptedCredential(ctx, targetId));
         if (clean == null || conn == null) return false;
-        boolean looksLikeCookie = clean.contains("=") && !clean.toLowerCase(Locale.ROOT).startsWith("bearer ");
-        if (looksLikeCookie) {
+        boolean useCookie = ProviderTemplateRegistry.VERIFY_COOKIE_SESSION.equals(verifyMethod)
+                || (verifyMethod == null && looksLikeCookieHeader(clean));
+        if (useCookie) {
             conn.setRequestProperty("Cookie", clean);
         } else {
             String bearer = clean.toLowerCase(Locale.ROOT).startsWith("bearer ") ? clean : "Bearer " + clean;
             conn.setRequestProperty("Authorization", bearer);
         }
         return true;
+    }
+
+    public static boolean looksLikeCookieHeader(@Nullable String clean) {
+        if (clean == null || clean.isEmpty()) return false;
+        String lower = clean.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("bearer ")) return false;
+        // Cookie headers have name=value pairs; opaque bearer tokens usually do not (except rare base64 padding at end).
+        int eq = clean.indexOf('=');
+        return eq > 0 && !clean.substring(eq).matches("=+$");
     }
 
     public static void revoke(Context ctx, String targetId) {
@@ -117,9 +144,12 @@ public final class SessionCookieFallback {
             }
         }
         new OceanAuthJsonStore(app).sync();
+        OceanMcpHostService.notifyToolsChanged();
     }
 
     public static String loginUrlFor(String targetId) {
+        ProviderTemplateRegistry.Template t = ProviderTemplateRegistry.find(null, targetId);
+        if (t != null && !t.loginUrl.isEmpty()) return t.loginUrl;
         String id = safeId(targetId);
         if (id.contains("cloudflare")) return "https://dash.cloudflare.com/login";
         if (id.contains("github")) return "https://github.com/login";
@@ -135,7 +165,23 @@ public final class SessionCookieFallback {
     }
 
     public static String verifyUrlFor(String targetId) {
+        return verifyUrlFor(targetId, ProviderTemplateRegistry.VERIFY_BEARER_API);
+    }
+
+    public static String verifyUrlFor(String targetId, String verifyMethod) {
+        ProviderTemplateRegistry.Template t = ProviderTemplateRegistry.find(null, targetId);
+        if (t != null) {
+            String url = t.preferredVerifyUrl(verifyMethod);
+            if (url != null && !url.isEmpty()) return url;
+        }
         String id = safeId(targetId);
+        if (ProviderTemplateRegistry.VERIFY_COOKIE_SESSION.equals(verifyMethod)) {
+            if (id.contains("cloudflare")) return "https://dash.cloudflare.com/";
+            if (id.contains("github")) return "https://github.com/settings/profile";
+            if (id.contains("openai")) return "https://chatgpt.com/";
+            if (id.contains("anthropic")) return "https://claude.ai/chats";
+            return "";
+        }
         if (id.contains("cloudflare")) return "https://api.cloudflare.com/client/v4/user/tokens/verify";
         if (id.contains("github")) return "https://api.github.com/user";
         if (id.contains("openai")) return "https://api.openai.com/v1/models";
@@ -148,23 +194,95 @@ public final class SessionCookieFallback {
         return "";
     }
 
-    /** Rejects empty input and CR/LF header injection; strips leading "Cookie:" or "Authorization:". */
-    public static String sanitizeCredential(String raw) {
-        if (raw == null) return null;
-        if (raw.indexOf('\r') >= 0 || raw.indexOf('\n') >= 0 || raw.indexOf('\0') >= 0) return null;
-        String trimmed = raw.trim();
-        String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("cookie:")) trimmed = trimmed.substring(7).trim();
-        else if (lower.startsWith("authorization:")) trimmed = trimmed.substring(14).trim();
-        if (trimmed.length() < 8) return null;
-        return trimmed;
+    /**
+     * Sanitizes pasted cookies or Bearer tokens:
+     *  - Rejects null, NUL bytes (\0), or values shorter than 8 characters.
+     *  - Strips accidental leading/trailing whitespace and embedded CR/LF newlines
+     *    (cookie headers collapse line breaks into spaces; bare tokens strip whitespace/newlines)
+     *    so mobile copy/paste wraps never break validation while CRLF header injection stays impossible.
+     *  - Strips optional leading "Cookie:" or "Authorization:" header prefixes.
+     */
+    @Nullable
+    public static String sanitizeCredential(@Nullable String raw) {
+        if (raw == null || raw.indexOf('\0') >= 0) return null;
+        String collapsed = raw.trim();
+        if (collapsed.isEmpty()) return null;
+
+        String lowerPrefix = collapsed.toLowerCase(Locale.ROOT);
+        if (lowerPrefix.startsWith("cookie:")) {
+            collapsed = collapsed.substring(7).trim();
+        } else if (lowerPrefix.startsWith("authorization:")) {
+            collapsed = collapsed.substring(14).trim();
+        }
+
+        // Preserve "Bearer <token>" spacing while stripping wrapped CR/LF from copy/paste.
+        boolean explicitBearer = collapsed.toLowerCase(Locale.ROOT).startsWith("bearer ");
+        if (explicitBearer) {
+            String tok = collapsed.substring(7).replaceAll("[\\r\\n\\t ]+", "");
+            return tok.length() >= 8 ? "Bearer " + tok : null;
+        }
+
+        boolean hasCookiePairs = collapsed.indexOf('=') > 0 && !collapsed.matches("^[A-Za-z0-9+/=\\r\\n\\s_-]+$");
+        if (!hasCookiePairs) {
+            // Check if it looks like "name=value" or "a=1; b=2" vs padded base64 token
+            String noNl = collapsed.replaceAll("[\\r\\n]+", " ").replaceAll("\\s+", " ").trim();
+            if (looksLikeCookieHeader(noNl)) {
+                hasCookiePairs = true;
+            }
+        }
+
+        String cleaned;
+        if (hasCookiePairs) {
+            cleaned = collapsed
+                    .replaceAll("\\s*[\\r\\n]+\\s*", " ")
+                    .replaceAll(";\\s*;", "; ")
+                    .replaceAll("\\s{2,}", " ")
+                    .trim();
+            if (cleaned.endsWith(";")) cleaned = cleaned.substring(0, cleaned.length() - 1).trim();
+        } else {
+            cleaned = collapsed.replaceAll("[\\r\\n\\t ]+", "");
+        }
+
+        if (cleaned.indexOf('\r') >= 0 || cleaned.indexOf('\n') >= 0 || cleaned.indexOf('\0') >= 0) return null;
+        return cleaned.length() >= 8 ? cleaned : null;
+    }
+
+    /** Merges multiple CookieManager header strings (e.g. page origin + API origin) preserving latest value per name. */
+    @NonNull
+    public static String mergeCookies(@Nullable String... cookieHeaders) {
+        Map<String, String> jar = new LinkedHashMap<>();
+        if (cookieHeaders != null) {
+            for (String hdr : cookieHeaders) {
+                if (hdr == null || hdr.trim().isEmpty()) continue;
+                for (String part : hdr.split(";")) {
+                    String p = part.trim();
+                    int eq = p.indexOf('=');
+                    if (eq <= 0) continue;
+                    String k = p.substring(0, eq).trim();
+                    String v = p.substring(eq + 1).trim();
+                    if (!k.isEmpty()) jar.put(k, v);
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : jar.entrySet()) {
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    /** Backwards-compatible auto-detect overload. */
+    public static VerifyResult verifyLive(String verifyUrl, String credential) {
+        return verifyLive(verifyUrl, credential, null);
     }
 
     /**
-     * Real authenticated HTTPS verification check.
-     * Disables redirects so 302 redirects to login pages never falsely report CONNECTED.
+     * Real authenticated verification probe distinguishing:
+     *  - cookie_session: sends Cookie: header, expects HTTP 200 (no 3xx redirect to /login, no HTML login form).
+     *  - bearer_api: sends Authorization: Bearer <token>, expects 2xx JSON with no error/success=false.
      */
-    public static VerifyResult verifyLive(String verifyUrl, String credential) {
+    public static VerifyResult verifyLive(String verifyUrl, String credential, @Nullable String verifyMethod) {
         if (verifyUrl == null || verifyUrl.trim().isEmpty()) {
             return new VerifyResult(false, 0, "Verification endpoint URL is required (https://...).");
         }
@@ -176,56 +294,134 @@ public final class SessionCookieFallback {
         }
         String clean = sanitizeCredential(credential);
         if (clean == null) {
-            return new VerifyResult(false, 0, "Invalid cookie/token format (empty, too short, or contains line breaks).");
+            return new VerifyResult(false, 0, "Invalid cookie/token format (empty or shorter than 8 characters).");
+        }
+
+        boolean cookieMode;
+        if (ProviderTemplateRegistry.VERIFY_COOKIE_SESSION.equals(verifyMethod)) {
+            cookieMode = true;
+        } else if (ProviderTemplateRegistry.VERIFY_BEARER_API.equals(verifyMethod)) {
+            cookieMode = false;
+        } else {
+            cookieMode = looksLikeCookieHeader(clean);
         }
 
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
-            conn = (HttpURLConnection) url.openConnection();
+            conn = (HttpURLConnection) (isLoopback ? url.openConnection(java.net.Proxy.NO_PROXY) : url.openConnection());
             conn.setRequestMethod("GET");
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(12000);
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "OceanStudio-Android");
-
-            boolean looksLikeCookie = clean.contains("=") && !clean.toLowerCase(Locale.ROOT).startsWith("bearer ");
-            if (looksLikeCookie) {
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) OceanStudio/1.4");
+            if (cookieMode) {
+                conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8");
                 conn.setRequestProperty("Cookie", clean);
             } else {
+                conn.setRequestProperty("Accept", "application/json");
                 String bearer = clean.toLowerCase(Locale.ROOT).startsWith("bearer ") ? clean : "Bearer " + clean;
                 conn.setRequestProperty("Authorization", bearer);
             }
 
             int code = conn.getResponseCode();
+            String location = conn.getHeaderField("Location");
             String contentType = conn.getContentType() == null ? "" : conn.getContentType().toLowerCase(Locale.ROOT);
+
             if (code >= 300 && code < 400) {
-                return new VerifyResult(false, code, "Rejected: server redirected (HTTP " + code + ") instead of authorizing.");
+                String locHint = (location != null && !location.isEmpty()) ? " -> " + location : "";
+                return new VerifyResult(false, code, "Rejected: server redirected (HTTP " + code + locHint + ") instead of authorizing.");
             }
             if (code < 200 || code >= 300) {
-                return new VerifyResult(false, code, "Rejected by server (HTTP " + code + "). Check cookie/token expiry and scopes.");
+                return new VerifyResult(false, code, "Rejected by server (HTTP " + code + "). Check login session, token expiry, or scopes.");
             }
-            InputStream in = conn.getInputStream();
-            String body = readLimited(in, 65536);
-            if (contentType.contains("text/html") || body.trim().toLowerCase(Locale.ROOT).startsWith("<!doctype html")) {
-                return new VerifyResult(false, code, "Rejected: server returned an HTML login page instead of verified API data.");
-            }
-            if (contentType.contains("json") || body.trim().startsWith("{")) {
-                JSONObject obj = new JSONObject(body);
-                if (obj.has("success") && !obj.optBoolean("success", false)) {
-                    return new VerifyResult(false, code, "Rejected: API returned success=false.");
+
+            String body = readLimited(conn.getInputStream(), 65536);
+            String bodyTrim = body.trim();
+            String bodyLower = bodyTrim.toLowerCase(Locale.ROOT);
+            boolean looksHtml = contentType.contains("text/html")
+                    || bodyLower.startsWith("<!doctype html")
+                    || bodyLower.startsWith("<html");
+
+            if (cookieMode) {
+                if (looksHtml) {
+                    if (isHtmlLoginPage(body)) {
+                        return new VerifyResult(false, code, "Rejected: response looks like an unauthenticated login/challenge page.");
+                    }
+                    return new VerifyResult(true, code, "Verified authenticated web session (HTTP " + code + ") on " + url.getHost() + ".");
                 }
-                if (obj.has("error") && !obj.isNull("error")) {
-                    return new VerifyResult(false, code, "Rejected: API returned an error payload.");
+                if (contentType.contains("json") || bodyTrim.startsWith("{")) {
+                    JSONObject obj = new JSONObject(bodyTrim);
+                    if (obj.has("success") && !obj.optBoolean("success", false)) {
+                        return new VerifyResult(false, code, "Rejected: session API returned success=false.");
+                    }
+                    if (obj.has("error") && !obj.isNull("error")) {
+                        return new VerifyResult(false, code, "Rejected: session API returned an error payload.");
+                    }
                 }
+                return new VerifyResult(true, code, "Verified cookie session (HTTP " + code + ") with " + url.getHost() + ".");
+            } else {
+                if (looksHtml) {
+                    return new VerifyResult(false, code, "Rejected: Bearer API endpoint returned HTML instead of JSON.");
+                }
+                if (contentType.contains("json") || bodyTrim.startsWith("{")) {
+                    JSONObject obj = new JSONObject(bodyTrim);
+                    if (obj.has("success") && !obj.optBoolean("success", false)) {
+                        return new VerifyResult(false, code, "Rejected: API returned success=false.");
+                    }
+                    if (obj.has("error") && !obj.isNull("error")) {
+                        return new VerifyResult(false, code, "Rejected: API returned an error payload.");
+                    }
+                }
+                return new VerifyResult(true, code, "Verified Bearer API token (HTTP " + code + ") with " + url.getHost() + ".");
             }
-            return new VerifyResult(true, code, "Verified live (HTTP " + code + ") with " + url.getHost() + ".");
         } catch (Exception e) {
             return new VerifyResult(false, 0, "Verification failed: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    static boolean isHtmlLoginPage(@Nullable String html) {
+        if (html == null || html.trim().isEmpty()) return true;
+        if (PASSWORD_INPUT_PATTERN.matcher(html).find()) return true;
+        if (LOGIN_TITLE_PATTERN.matcher(html).find()) return true;
+        if (LOGIN_FORM_ACTION_PATTERN.matcher(html).find()) return true;
+        String lower = html.toLowerCase(Locale.ROOT);
+        if (lower.contains("cf-chl-") || lower.contains("challenge-platform") || lower.contains("login_field")) return true;
+        return false;
+    }
+
+    /** Launches Ocean's EXISTING built-in WebView BrowserActivity in Auth Session Capture mode. */
+    public static Intent createBrowserAuthIntent(@NonNull Context ctx,
+                                                 @NonNull String targetId,
+                                                 @NonNull String displayTitle,
+                                                 @NonNull String loginUrl,
+                                                 @Nullable String successUrlPattern,
+                                                 @Nullable String verifyUrlCookie,
+                                                 @Nullable String apiBaseUrl,
+                                                 boolean optInAuthJson) {
+        ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.find(ctx, targetId);
+        String resolvedVerify = (verifyUrlCookie != null && !verifyUrlCookie.trim().isEmpty())
+                ? verifyUrlCookie.trim()
+                : (tmpl != null ? tmpl.preferredVerifyUrl(ProviderTemplateRegistry.VERIFY_COOKIE_SESSION) : loginUrl);
+        String resolvedPattern = (successUrlPattern != null && !successUrlPattern.trim().isEmpty())
+                ? successUrlPattern.trim()
+                : (tmpl != null ? tmpl.successUrlPattern : "");
+        String resolvedApi = (apiBaseUrl != null && !apiBaseUrl.trim().isEmpty())
+                ? apiBaseUrl.trim()
+                : (tmpl != null ? tmpl.apiBaseUrl : "");
+
+        Intent intent = new Intent(ctx, BrowserActivity.class);
+        intent.putExtra(BrowserActivity.EXTRA_INITIAL_URL, loginUrl);
+        intent.putExtra(BrowserActivity.EXTRA_AUTH_CAPTURE_ID, safeId(targetId));
+        intent.putExtra(BrowserActivity.EXTRA_AUTH_CAPTURE_NAME, displayTitle);
+        intent.putExtra(BrowserActivity.EXTRA_AUTH_SUCCESS_PATTERN, resolvedPattern);
+        intent.putExtra(BrowserActivity.EXTRA_AUTH_VERIFY_URL, resolvedVerify);
+        intent.putExtra(BrowserActivity.EXTRA_AUTH_VERIFY_METHOD, ProviderTemplateRegistry.VERIFY_COOKIE_SESSION);
+        intent.putExtra(BrowserActivity.EXTRA_AUTH_API_BASE_URL, resolvedApi);
+        intent.putExtra(BrowserActivity.EXTRA_AUTH_OPT_IN_MIRROR, optInAuthJson);
+        return intent;
     }
 
     public static void showDialog(@NonNull Activity activity,
@@ -237,6 +433,17 @@ public final class SessionCookieFallback {
         final Dialog dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
+        ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.find(activity, targetId);
+        final String loginUrl = nonEmpty(customLoginUrl, loginUrlFor(targetId));
+        final String defaultCookieVerify = nonEmpty(customVerifyUrl, verifyUrlFor(targetId, ProviderTemplateRegistry.VERIFY_COOKIE_SESSION));
+        final String defaultBearerVerify = nonEmpty(customVerifyUrl, verifyUrlFor(targetId, ProviderTemplateRegistry.VERIFY_BEARER_API));
+        final String apiBaseUrl = tmpl != null ? tmpl.apiBaseUrl : "";
+        final String successPattern = tmpl != null ? tmpl.successUrlPattern : "";
+
+        final String[] verifyMode = {loginUrl.isEmpty()
+                ? ProviderTemplateRegistry.VERIFY_BEARER_API
+                : ProviderTemplateRegistry.VERIFY_COOKIE_SESSION};
+
         ScrollView scroll = new ScrollView(activity);
         LinearLayout sheet = new LinearLayout(activity);
         sheet.setOrientation(LinearLayout.VERTICAL);
@@ -244,10 +451,10 @@ public final class SessionCookieFallback {
         sheet.setBackground(box(activity, BG_SHEET, 20, BORDER_SUBTLE));
 
         // Header
-        TextView heading = label(activity, "Manual Login & Cookie Fallback", 18f, TEXT_PRIMARY);
+        TextView heading = label(activity, "Built-In Browser Login & Fallback", 18f, TEXT_PRIMARY);
         heading.setTypeface(null, Typeface.BOLD);
         sheet.addView(heading);
-        TextView sub = label(activity, displayTitle + "  ·  Encrypted On-Device Only", 12f, TEXT_MUTED);
+        TextView sub = label(activity, displayTitle + "  ·  Keystore AES-256-GCM Encrypted", 12f, TEXT_MUTED);
         sub.setPadding(0, dp(activity, 2), 0, dp(activity, 12));
         sheet.addView(sub);
 
@@ -259,49 +466,95 @@ public final class SessionCookieFallback {
         TextView warnHead = label(activity, "⚠ SECURITY WARNING — READ CAREFULLY", 12f, BORDER_WARN);
         warnHead.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         TextView warnBody = label(activity,
-                "Secondary fallback — use at your own risk. Prefer BYO API Keys or official OAuth 2.0 "
-                        + "whenever available. Pasting login cookies or session tokens grants account access "
-                        + "if leaked — anyone with them can act as you.\n\n"
-                        + "Liability & privacy confirmation: Ocean Studio is strictly a connection tool and "
-                        + "does NOT own, upload, log, steal, or share your cookies. They are sealed solely "
-                        + "inside your device with Android Keystore (AES-256-GCM) inside auth.json and only "
-                        + "sent to the endpoint you approve, until you wipe or share them yourself.",
+                "Prefer official OAuth 2.0 / Device Flow / BYO API Keys whenever available. "
+                        + "Browser cookies and session tokens grant account access if leaked.\n\n"
+                        + "Privacy & liability confirmation: Ocean Studio is strictly a connection tool and "
+                        + "does NOT own, upload, log, steal, or share your cookies. Captured sessions are sealed "
+                        + "exclusively inside Android Keystore (AES-256-GCM) on your device and sent only to the "
+                        + "endpoint you approve until you wipe them.",
                 11.5f, TEXT_WARN);
         warnBody.setPadding(0, dp(activity, 6), 0, 0);
         warnBody.setLineSpacing(dp(activity, 2), 1.0f);
         warn.addView(warnHead);
         warn.addView(warnBody);
         sheet.addView(warn);
-        sheet.addView(space(activity, 14));
-
-        // Step 1: Open Official Login Page
-        final String loginUrl = (customLoginUrl != null && !customLoginUrl.isEmpty()) ? customLoginUrl : loginUrlFor(targetId);
-        if (!loginUrl.isEmpty()) {
-            Button openLogin = pillBtn(activity, "1. Open Official Login Page  ↗", 0xFF182227, TEXT_PRIMARY, BORDER_SUBTLE);
-            openLogin.setOnClickListener(v -> {
-                try {
-                    activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl)));
-                } catch (Throwable t) {
-                    Toast.makeText(activity, "Could not open browser: " + t.getMessage(), Toast.LENGTH_SHORT).show();
-                }
-            });
-            sheet.addView(openLogin, new LinearLayout.LayoutParams(-1, dp(activity, 44)));
-            sheet.addView(space(activity, 12));
-        }
-
-        // Step 2: Verification URL
-        sheet.addView(label(activity, "HTTPS Verification Endpoint (Real Live Check)", 11f, TEXT_MUTED));
-        sheet.addView(space(activity, 4));
-        EditText verifyInput = darkInput(activity, "https://api.example.com/v1/me");
-        String defaultVerify = (customVerifyUrl != null && !customVerifyUrl.isEmpty()) ? customVerifyUrl : verifyUrlFor(targetId);
-        verifyInput.setText(defaultVerify);
-        sheet.addView(verifyInput);
         sheet.addView(space(activity, 12));
 
-        // Step 3: Masked cookie / session token input
+        // Optional ~/auth.json mirror opt-in toggle
+        CheckBox mirrorCb = new CheckBox(activity);
+        mirrorCb.setText("Also mirror encrypted v2_gcm envelope to ~/auth.json (0600)");
+        mirrorCb.setChecked(OceanAuthJsonStore.isCookieMirrorEnabled(activity));
+        mirrorCb.setTextColor(TEXT_MUTED);
+        mirrorCb.setTextSize(11f);
+        sheet.addView(mirrorCb);
+        sheet.addView(space(activity, 10));
+
+        // Step 1: Launch BUILT-IN BrowserActivity (NO Intent.ACTION_VIEW)
+        if (!loginUrl.isEmpty()) {
+            Button openLogin = pillBtn(activity, "1. Sign In in Built-In Browser", ACCENT_MINT, TEXT_ON_MINT, 0);
+            openLogin.setOnClickListener(v -> {
+                boolean optInMirror = mirrorCb.isChecked();
+                OceanAuthJsonStore.setCookieMirrorEnabled(activity, optInMirror);
+                dialog.dismiss();
+                Intent i = createBrowserAuthIntent(
+                        activity, targetId, displayTitle, loginUrl,
+                        successPattern, defaultCookieVerify, apiBaseUrl, optInMirror);
+                activity.startActivity(i);
+            });
+            sheet.addView(openLogin, new LinearLayout.LayoutParams(-1, dp(activity, 46)));
+            sheet.addView(space(activity, 14));
+        }
+
+        // Secondary Manual Paste Backup header
+        TextView backupHdr = label(activity, "SECONDARY BACKUP · MANUAL PASTE", 10.5f, TEXT_MUTED);
+        backupHdr.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        sheet.addView(backupHdr);
+        sheet.addView(space(activity, 6));
+
+        // Mode toggle: Browser Cookie vs Bearer API Token
+        LinearLayout modeRow = new LinearLayout(activity);
+        Button cookieTab = pillBtn(activity, "Browser Cookie", 0xFF182227, TEXT_PRIMARY, ACCENT_MINT);
+        Button bearerTab = pillBtn(activity, "Bearer / API Token", 0xFF12181C, TEXT_MUTED, BORDER_SUBTLE);
+        LinearLayout.LayoutParams tabLp1 = new LinearLayout.LayoutParams(0, dp(activity, 36), 1f);
+        tabLp1.rightMargin = dp(activity, 6);
+        modeRow.addView(cookieTab, tabLp1);
+        modeRow.addView(bearerTab, new LinearLayout.LayoutParams(0, dp(activity, 36), 1f));
+        sheet.addView(modeRow);
+        sheet.addView(space(activity, 10));
+
+        // Step 2: Verification URL
+        sheet.addView(label(activity, "Verification Endpoint (Real Live Check)", 11f, TEXT_MUTED));
+        sheet.addView(space(activity, 4));
+        EditText verifyInput = darkInput(activity, "https://github.com/settings/profile");
+        verifyInput.setText(ProviderTemplateRegistry.VERIFY_COOKIE_SESSION.equals(verifyMode[0])
+                ? defaultCookieVerify : defaultBearerVerify);
+        sheet.addView(verifyInput);
+        sheet.addView(space(activity, 10));
+
+        Runnable refreshTabs = () -> {
+            boolean isCookie = ProviderTemplateRegistry.VERIFY_COOKIE_SESSION.equals(verifyMode[0]);
+            cookieTab.setBackground(box(activity, isCookie ? 0xFF123029 : 0xFF12181C, 10, isCookie ? ACCENT_MINT : BORDER_SUBTLE));
+            cookieTab.setTextColor(isCookie ? ACCENT_MINT : TEXT_MUTED);
+            bearerTab.setBackground(box(activity, !isCookie ? 0xFF123029 : 0xFF12181C, 10, !isCookie ? ACCENT_MINT : BORDER_SUBTLE));
+            bearerTab.setTextColor(!isCookie ? ACCENT_MINT : TEXT_MUTED);
+        };
+        refreshTabs.run();
+
+        cookieTab.setOnClickListener(v -> {
+            verifyMode[0] = ProviderTemplateRegistry.VERIFY_COOKIE_SESSION;
+            if (!defaultCookieVerify.isEmpty()) verifyInput.setText(defaultCookieVerify);
+            refreshTabs.run();
+        });
+        bearerTab.setOnClickListener(v -> {
+            verifyMode[0] = ProviderTemplateRegistry.VERIFY_BEARER_API;
+            if (!defaultBearerVerify.isEmpty()) verifyInput.setText(defaultBearerVerify);
+            refreshTabs.run();
+        });
+
+        // Step 3: Masked cookie / session token input (line breaks stripped on submit)
         LinearLayout cookieLabelRow = new LinearLayout(activity);
         cookieLabelRow.setGravity(Gravity.CENTER_VERTICAL);
-        cookieLabelRow.addView(label(activity, "Paste Auth Cookie Header or Session Token", 11f, TEXT_MUTED),
+        cookieLabelRow.addView(label(activity, "Paste Auth Cookie Header or Token", 11f, TEXT_MUTED),
                 new LinearLayout.LayoutParams(0, -2, 1f));
         final boolean[] visible = {false};
         TextView toggleVis = label(activity, "Show", 11f, ACCENT_MINT);
@@ -340,7 +593,7 @@ public final class SessionCookieFallback {
         sheet.addView(status);
 
         // Verify & Connect button (disabled until checkbox ticked)
-        Button verifyBtn = pillBtn(activity, "Verify Live & Connect Encrypted", ACCENT_MINT, TEXT_ON_MINT, 0);
+        Button verifyBtn = pillBtn(activity, "Verify Live & Connect Encrypted", 0xFF182227, ACCENT_MINT, ACCENT_MINT);
         verifyBtn.setEnabled(false);
         verifyBtn.setAlpha(0.45f);
         ack.setOnCheckedChangeListener((b, checked) -> {
@@ -349,18 +602,19 @@ public final class SessionCookieFallback {
         });
         verifyBtn.setOnClickListener(v -> {
             String vUrl = verifyInput.getText().toString().trim();
-            String rawCred = cookieInput.getText().toString();
-            String clean = sanitizeCredential(rawCred);
+            String clean = sanitizeCredential(cookieInput.getText().toString());
             if (clean == null) {
                 status.setTextColor(BORDER_WARN);
-                status.setText("✗ Invalid cookie/token (empty, too short, or contains line breaks).");
+                status.setText("✗ Invalid cookie/token (empty or shorter than 8 characters).");
                 return;
             }
+            boolean optInMirror = mirrorCb.isChecked();
+            String mode = verifyMode[0];
             verifyBtn.setEnabled(false);
             status.setTextColor(TEXT_MUTED);
-            status.setText("Verifying live against endpoint (no redirects accepted)…");
+            status.setText("Verifying live (" + mode + ", no redirects accepted)…");
             new Thread(() -> {
-                VerifyResult res = verifyLive(vUrl, clean);
+                VerifyResult res = verifyLive(vUrl, clean, mode);
                 activity.runOnUiThread(() -> {
                     if (!res.ok) {
                         verifyBtn.setEnabled(ack.isChecked());
@@ -369,7 +623,7 @@ public final class SessionCookieFallback {
                         return;
                     }
                     try {
-                        saveEncryptedConnection(activity, targetId, displayTitle, vUrl, clean);
+                        saveEncryptedConnection(activity, targetId, displayTitle, apiBaseUrl, vUrl, clean, mode, optInMirror);
                         status.setTextColor(ACCENT_MINT);
                         status.setText("✓ " + res.message + " Saved in Android Keystore.");
                         cookieInput.setText("");
@@ -384,15 +638,15 @@ public final class SessionCookieFallback {
                 });
             }, "ocean-cookie-verify").start();
         });
-        sheet.addView(verifyBtn, new LinearLayout.LayoutParams(-1, dp(activity, 48)));
+        sheet.addView(verifyBtn, new LinearLayout.LayoutParams(-1, dp(activity, 46)));
         sheet.addView(space(activity, 8));
 
         LinearLayout bottomRow = new LinearLayout(activity);
         if (hasStoredSession(activity, targetId)) {
-            Button wipe = pillBtn(activity, "Wipe Saved Cookie", BG_WARN, TEXT_WARN, BORDER_WARN);
+            Button wipe = pillBtn(activity, "Wipe Saved Session", BG_WARN, TEXT_WARN, BORDER_WARN);
             wipe.setOnClickListener(v -> {
                 revoke(activity, targetId);
-                Toast.makeText(activity, "Encrypted cookie wiped from device", Toast.LENGTH_SHORT).show();
+                Toast.makeText(activity, "Encrypted session wiped from device", Toast.LENGTH_SHORT).show();
                 if (onConnected != null) onConnected.run();
                 dialog.dismiss();
             });
@@ -415,7 +669,19 @@ public final class SessionCookieFallback {
         dialog.show();
     }
 
-    private static void saveEncryptedConnection(Context ctx, String targetId, String title, String verifyUrl, String cleanCred) {
+    /**
+     * Encrypts the verified session credential into Android Keystore AES-256-GCM CredentialVault,
+     * registers ProviderConnection(CONNECTED), optionally mirrors the encrypted envelope to ~/auth.json,
+     * and notifies OceanMcpHostService to refresh exposed MCP tools.
+     */
+    public static void saveEncryptedConnection(@NonNull Context ctx,
+                                               @NonNull String targetId,
+                                               @NonNull String title,
+                                               @Nullable String apiBaseUrl,
+                                               @Nullable String verifyUrl,
+                                               @NonNull String cleanCred,
+                                               @NonNull String verifyMethod,
+                                               boolean optInAuthJsonMirror) {
         Context app = ctx.getApplicationContext();
         CredentialVault vault = new CredentialVault(app);
         if (!vault.isAvailable()) {
@@ -425,18 +691,20 @@ public final class SessionCookieFallback {
         String ref = vaultRefKey(id);
         vault.store(ref, cleanCred);
 
+        boolean isCookie = ProviderTemplateRegistry.VERIFY_COOKIE_SESSION.equals(verifyMethod);
+        String kindLabel = isCookie ? "WebView Session Cookie" : "Verified Bearer Token";
         CredentialRecord rec = new CredentialRecord(
                 id,
-                "manual_session",
+                isCookie ? "webview_session" : "bearer_session",
                 cleanCred,
                 null,
                 null,
                 0L,
-                Collections.singletonList("session:verified"),
+                Collections.singletonList(isCookie ? "session:cookie" : "session:bearer"),
                 null,
                 null,
-                title + " (Encrypted Session)",
-                "Manual Verified Fallback",
+                title + " (" + kindLabel + ")",
+                "Encrypted On-Device Session",
                 System.currentTimeMillis(),
                 System.currentTimeMillis(),
                 1L
@@ -444,26 +712,37 @@ public final class SessionCookieFallback {
         vault.storeRecord(rec);
 
         ProviderDescriptor desc = ProviderRegistry.find(id);
-        String baseUrl = desc != null && desc.defaultBaseUrl != null ? desc.defaultBaseUrl : verifyUrl;
+        ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.find(app, id);
+        String baseUrl = (apiBaseUrl != null && !apiBaseUrl.trim().isEmpty())
+                ? apiBaseUrl.trim()
+                : (desc != null && desc.defaultBaseUrl != null ? desc.defaultBaseUrl
+                : (tmpl != null && !tmpl.apiBaseUrl.isEmpty() ? tmpl.apiBaseUrl : (verifyUrl == null ? "" : verifyUrl)));
         String model = desc != null ? desc.defaultModel : "";
+        AuthStrategy strategy = isCookie ? AuthStrategy.CUSTOM_ENDPOINT : AuthStrategy.API_KEY;
         ProviderConnection conn = new ProviderConnection(
                 UUID.randomUUID().toString(),
                 id,
-                title + " (Verified Session)",
-                AuthStrategy.CUSTOM_ENDPOINT,
+                title + " (" + kindLabel + ")",
+                strategy,
                 ConnectionStatus.CONNECTED,
                 baseUrl,
                 model,
                 ref,
                 null,
-                Collections.singletonList("session:verified"),
+                Collections.singletonList(isCookie ? "session:cookie" : "session:bearer"),
                 null,
-                QuotaSnapshot.unknown("Encrypted on-device session fallback", "session-cookie-fallback"),
+                QuotaSnapshot.unknown("Encrypted on-device session · " + verifyMethod, isCookie ? "webview-cookie" : "bearer-verified"),
                 null,
                 System.currentTimeMillis()
         );
         new ProviderConnectionStore(app).save(conn);
+        OceanAuthJsonStore.setCookieMirrorEnabled(app, optInAuthJsonMirror);
         new OceanAuthJsonStore(app).sync();
+        OceanMcpHostService.notifyToolsChanged();
+    }
+
+    private static String nonEmpty(@Nullable String first, String fallback) {
+        return (first != null && !first.trim().isEmpty()) ? first.trim() : (fallback == null ? "" : fallback);
     }
 
     private static String safeId(String raw) {

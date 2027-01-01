@@ -129,6 +129,81 @@
         android:progressDrawable="@drawable/browser_progress"
         android:visibility="gone" />
 
+    <LinearLayout
+        android:id="@+id/browser_auth_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#FF101619"
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="10dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="#FF2B1114"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="3dp"
+                android:text="⚠ ENCRYPTED SESSION"
+                android:textColor="#FFFCA5A5"
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:typeface="monospace" />
+
+            <TextView
+                android:id="@+id/browser_auth_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="Provider Sign-In"
+                android:textColor="#FFF1F5F7"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/browser_auth_save_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:background="#FF182227"
+                android:minWidth="0dp"
+                android:paddingHorizontal="12dp"
+                android:text="Save Session &amp; Connect"
+                android:textAllCaps="false"
+                android:textColor="#FFF1F5F7"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/browser_auth_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Sign in above. Cookies stay encrypted on-device (Android Keystore AES-256-GCM) and are only sent to your approved endpoint."
+            android:textColor="#FF8C9AA2"
+            android:textSize="11sp" />
+
+        <CheckBox
+            android:id="@+id/browser_auth_mirror_cb"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:checked="false"
+            android:text="Mirror encrypted v2_gcm envelope to ~/auth.json (0600)"
+            android:textColor="#FF8C9AA2"
+            android:textSize="10.5sp" />
+    </LinearLayout>
+
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"

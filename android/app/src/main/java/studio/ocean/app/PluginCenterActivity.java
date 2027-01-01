@@ -206,12 +206,6 @@ public final class PluginCenterActivity extends AppCompatActivity {
         addBuiltin(ids,new Item("python","Python","Run Python and pip workflows in the Ocean runtime.",exists("usr/bin/python")||exists("usr/bin/python3"),R.drawable.ic_terminal_tools,false));
         addBuiltin(ids,new Item("git","Git","Read and operate local Git repositories with the installed Git CLI.",exists("usr/bin/git"),R.drawable.ic_github,false));
         addBuiltin(ids,new Item("browser","Browser Tools","Use curl and local browser helpers for web/runtime workflows.",exists("usr/bin/curl"),R.drawable.ic_browser,false));
-        addBuiltin(ids,new Item("cloudflare_mcp","Cloudflare MCP Relay","Expose Ocean Terminal, Flare VFX, Library & Viewport over online HTTPS MCP.",true,R.drawable.ic_ports,false));
-        addBuiltin(ids,new Item("auth_json","Provider Auth Hub (auth.json)","OAuth 2.0 PKCE, Device Flow & Keystore-backed auth.json connector ledger.",true,R.drawable.ic_lock_secure,false));
-        addBuiltin(ids,new Item("library","Asset Library","Persist & inspect PNG/JPG/WebP textures, 3D OBJ/GLB meshes & Luau VFX.",true,R.drawable.ic_files,false));
-        addBuiltin(ids,new Item("viewport","Ocean Viewport (2D/3D)","Zero-WebView native GLES 2.0 mesh, alpha texture & 4x4 flipbook viewer.",true,R.drawable.ic_preview,false));
-        addBuiltin(ids,new Item("flare_vfx","Ocean Flare VFX","Bake procedural 2D VFX flipbooks, alpha cutouts, 3D meshes & Luau scripts.",exists("usr/bin/python3")||exists("usr/bin/python"),R.drawable.ic_spark,false));
-        addBuiltin(ids,new Item("storage_access","Storage Setup (/sdcard)","Manage All Files Access so Ocean Terminal writes cleanly to /sdcard/Download.",true,R.drawable.ic_tools,false));
 
         try{
             JSONObject result=OceanPluginRuntime.list(this);
@@ -231,11 +225,6 @@ public final class PluginCenterActivity extends AppCompatActivity {
     }
 
     private android.content.Intent launchIntentFor(String id) {
-        if ("cloudflare_mcp".equals(id)) return new android.content.Intent(this, studio.ocean.app.mcp.OceanMcpHostActivity.class);
-        if ("auth_json".equals(id)) return new android.content.Intent(this, studio.ocean.app.providers.ProvidersConnectActivity.class);
-        if ("library".equals(id)) return new android.content.Intent(this, studio.ocean.app.library.OceanLibraryActivity.class);
-        if ("viewport".equals(id)) return new android.content.Intent(this, studio.ocean.app.render.OceanViewportActivity.class);
-        if ("storage_access".equals(id)) return new android.content.Intent(this, studio.ocean.app.device.DeviceAccessActivity.class);
         if ("terminal".equals(id)) return new android.content.Intent(this, studio.ocean.app.terminal.OceanTerminalActivity.class);
         return null;
     }
@@ -496,30 +485,6 @@ public final class PluginCenterActivity extends AppCompatActivity {
         LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(-1,dp(58));
         pp.topMargin=dp(openNow != null ? 10 : 24);
         sheet.addView(primary,pp);
-
-        TextView fallbackCookie = new TextView(this);
-        fallbackCookie.setGravity(Gravity.CENTER);
-        fallbackCookie.setTextSize(13);
-        fallbackCookie.setTypeface(null, Typeface.BOLD);
-        fallbackCookie.setTextColor(0xFFDC2626);
-        fallbackCookie.setText("Fallback: Login & Paste Cookie (Encrypted)");
-        fallbackCookie.setBackground(roundRect(0xFFFEF2F2, 999, 0xFFFCA5A5));
-        LinearLayout.LayoutParams fcp = new LinearLayout.LayoutParams(-1, dp(44));
-        fcp.topMargin = dp(10);
-        sheet.addView(fallbackCookie, fcp);
-        fallbackCookie.setOnClickListener(v -> {
-            dialog.dismiss();
-            studio.ocean.app.providers.auth.SessionCookieFallback.showDialog(
-                    this,
-                    item.id,
-                    item.name,
-                    null,
-                    null,
-                    () -> {
-                        prefs.edit().putBoolean("connected_" + item.id, true).apply();
-                        render(search == null ? "" : search.getText().toString());
-                    });
-        });
 
         primary.setOnClickListener(v->{
             if(!item.available)return;

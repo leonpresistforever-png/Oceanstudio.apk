@@ -56,14 +56,33 @@ public final class OceanAuthJsonStore {
         return new File(paths.home(), "auth.json");
     }
 
+    private static final String PREF_MIRROR = "ocean_auth_json_prefs";
+    private static final String KEY_COOKIE_MIRROR = "cookie_mirror_opted_in";
+
+    public static boolean isCookieMirrorEnabled(@NonNull Context ctx) {
+        return ctx.getApplicationContext()
+                .getSharedPreferences(PREF_MIRROR, Context.MODE_PRIVATE)
+                .getBoolean(KEY_COOKIE_MIRROR, false);
+    }
+
+    public static void setCookieMirrorEnabled(@NonNull Context ctx, boolean enabled) {
+        ctx.getApplicationContext()
+                .getSharedPreferences(PREF_MIRROR, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_COOKIE_MIRROR, enabled)
+                .apply();
+    }
+
     /** Rebuilds the 0600 metadata-only auth.json ledger from Keystore-backed ProviderConnectionStore. */
     public JSONObject sync() {
         JSONObject root = new JSONObject();
         try {
+            boolean mirrorCookies = isCookieMirrorEnabled(context);
             root.put("schema", SCHEMA_VERSION);
             root.put("updatedAt", System.currentTimeMillis());
             root.put("storage", "android-keystore-aes256-gcm");
             root.put("plaintextSecretsStored", false);
+            root.put("cookieMirrorOptedIn", mirrorCookies);
             root.put("privacyNotice",
                     "Credentials and optional user-pasted session cookies are encrypted exclusively on this device "
                     + "using your Android Keystore AES-256-GCM key. Ocean Studio does not own, upload, log, or steal "
@@ -71,7 +90,7 @@ public final class OceanAuthJsonStore {
             root.put("redirectEndpoints", new JSONArray()
                     .put("ocean://auth/callback")
                     .put("studio.ocean.app://oauth/callback")
-                    .put("http://127.0.0.1:<ephemeral>/callback"));
+                    .put("http://127.0.0.1:8787/callback"));
             String relayUrl = context.getSharedPreferences("ocean_mcp_host", Context.MODE_PRIVATE)
                     .getString("relay_url", "");
             root.put("mcpEndpoint", relayUrl == null ? "" : relayUrl);
@@ -79,20 +98,23 @@ public final class OceanAuthJsonStore {
             JSONObject providers = new JSONObject();
             List<ProviderConnection> all = store.listAll();
             for (ProviderConnection c : all) {
+                boolean isCookieSession = c.credentialRef != null && c.credentialRef.startsWith("fallback_session_");
                 JSONObject item = new JSONObject();
                 item.put("id", c.id);
                 item.put("providerId", c.providerId);
                 item.put("displayName", c.displayAccount == null || c.displayAccount.isEmpty() ? c.providerId : c.displayAccount);
                 item.put("strategy", c.strategy != null ? c.strategy.name() : "UNKNOWN");
-                item.put("authKind", c.credentialRef != null && c.credentialRef.startsWith("fallback_session_")
+                item.put("authKind", isCookieSession
                         ? "session_cookie_fallback" : (c.strategy != null ? c.strategy.name().toLowerCase(java.util.Locale.ROOT) : "unknown"));
                 item.put("status", c.status != null ? c.status.name() : "DISCONNECTED");
                 item.put("baseUrl", c.baseUrl == null ? "" : c.baseUrl);
                 item.put("defaultModel", c.selectedModel == null ? "" : c.selectedModel);
                 item.put("credentialRef", c.credentialRef == null ? "" : c.credentialRef);
-                String sealed = c.credentialRef != null ? vault.getEncryptedEnvelope(c.credentialRef) : null;
-                if (sealed != null) {
-                    item.put("encryptedCredential", sealed);
+                if (!isCookieSession || mirrorCookies) {
+                    String sealed = c.credentialRef != null ? vault.getEncryptedEnvelope(c.credentialRef) : null;
+                    if (sealed != null) {
+                        item.put("encryptedCredential", sealed);
+                    }
                 }
                 item.put("expiresAtEpochMs", c.expiresAtEpochMs != null ? c.expiresAtEpochMs : 0L);
                 item.put("verifiedAtEpochMs", c.lastValidatedAtEpochMs);
@@ -105,7 +127,9 @@ public final class OceanAuthJsonStore {
             }
             root.put("providers", providers);
             writeSecure(primaryFile(), root.toString(2) + "\n");
-            writeSecure(homeAliasFile(), root.toString(2) + "\n");
+            if (mirrorCookies || !all.isEmpty()) {
+                writeSecure(homeAliasFile(), root.toString(2) + "\n");
+            }
         } catch (Throwable ignored) {}
         return root;
     }

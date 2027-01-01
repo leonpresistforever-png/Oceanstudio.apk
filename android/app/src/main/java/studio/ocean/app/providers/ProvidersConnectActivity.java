@@ -15,6 +15,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -25,6 +26,8 @@ import android.widget.ScrollView;
 import android.app.Dialog;
 import android.widget.TextView;
 import android.widget.Toast;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import studio.ocean.app.OceanModal;
 import java.io.File;
@@ -38,9 +41,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import studio.ocean.app.OceanAgentRunner;
 import studio.ocean.app.OceanByokManager;
 import studio.ocean.app.R;
+import studio.ocean.app.mcp.OceanMcpHostService;
 import studio.ocean.app.providers.auth.AuthErrorNormalizer;
 import studio.ocean.app.providers.auth.AuthOrchestrator;
 import studio.ocean.app.providers.auth.AuthPreflight;
+import studio.ocean.app.providers.auth.OceanAuthJsonStore;
+import studio.ocean.app.providers.auth.SessionCookieFallback;
 import studio.ocean.app.providers.cli.AntigravityCliAdapter;
 import studio.ocean.app.providers.cli.ClaudeCodeCliAdapter;
 import studio.ocean.app.providers.cli.CodexCliAdapter;
@@ -94,6 +100,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
     private QuotaService quotaService;
     private ModelCatalogService modelCatalogService;
     private AuthOrchestrator authOrchestrator;
+    private ActivityResultLauncher<Intent> authBrowserLauncher;
 
     // CLI Adapters
     private AntigravityCliAdapter antigravityCli;
@@ -118,6 +125,12 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         quotaService = new QuotaService();
         modelCatalogService = new ModelCatalogService();
         authOrchestrator = new AuthOrchestrator(this);
+        authBrowserLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    renderProviders();
+                    OceanMcpHostService.notifyToolsChanged();
+                });
 
         // Target application dedicated tools prefix (/data/data/studio.ocean.app/files/usr/bin)
         File toolsDir = new File(getFilesDir(), "usr/bin");
@@ -308,7 +321,12 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         List<ProviderDescriptor> filtered = new ArrayList<>();
         String queryLower = searchQuery.toLowerCase();
 
-        for (ProviderDescriptor desc : ProviderRegistry.all()) {
+        List<ProviderDescriptor> allDescriptors = new ArrayList<>(ProviderRegistry.all());
+        for (ProviderTemplateRegistry.Template custom : ProviderTemplateRegistry.loadCustom(this)) {
+            allDescriptors.add(ProviderTemplateRegistry.descriptorForCustom(custom, R.drawable.ic_connections));
+        }
+
+        for (ProviderDescriptor desc : allDescriptors) {
             if (ProviderRegistry.ID_LOCAL.equals(desc.id)) continue;
             List<ProviderConnection> conns = connectionStore.listByProvider(desc.id);
             boolean isConnected = !conns.isEmpty() && conns.get(0).status == ConnectionStatus.CONNECTED;
@@ -355,7 +373,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             if (activeFilter != FilterCategory.ALL || !searchQuery.isEmpty()) {
                 introView.setText("Showing " + filtered.size() + " matching provider" + (filtered.size() == 1 ? "" : "s"));
             } else {
-                introView.setText("Connect accounts in your browser, run the Ocean gateway, or use API keys and local models.");
+                introView.setText("Connect accounts via OAuth, built-in WebView login, custom /v1 endpoints, or API keys.");
             }
         }
 
@@ -367,6 +385,10 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         Button gatewayButton = createSecondaryButton("Install & Start Ocean Gateway", density);
         gatewayButton.setOnClickListener(v -> showGatewayFlow(null));
         list.addView(gatewayButton);
+
+        Button customConnButton = createPrimaryButton("+ Add Custom Connection", density);
+        customConnButton.setOnClickListener(v -> showAddCustomConnectionDialog());
+        list.addView(customConnButton);
 
         emptyState.setVisibility(View.GONE);
         list.setVisibility(View.VISIBLE);
@@ -456,11 +478,14 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         subtitle.setPadding(0, (int) (2 * density), 0, 0);
         details.addView(subtitle);
 
-        // Bottom line: Quota indicator
+        // Bottom line: Quota + exposed MCP tools indicator
         TextView quotaView = new TextView(this);
         if (isConnected) {
             QuotaSnapshot qs = activeConn.quota != null ? activeConn.quota : quotaService.inspect(activeConn);
-            quotaView.setText(qs.formatSummary());
+            ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.find(this, desc.id);
+            int toolCount = tmpl != null ? tmpl.toolsManifest.size() : 0;
+            String toolsSuffix = toolCount > 0 ? "  ·  " + toolCount + " MCP tool" + (toolCount == 1 ? "" : "s") : "";
+            quotaView.setText(qs.formatSummary() + toolsSuffix);
         } else {
             quotaView.setText("Not connected · Tap to setup");
         }
@@ -611,10 +636,15 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setContentView(sheet);
 
+        ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.find(this, desc.id);
+
         if (isConnected) {
             // Active connection details
             sheet.addView(buildConnectionInfoBlock(desc, activeConn, density));
             sheet.addView(buildQuotaBlock(activeConn, density));
+            if (tmpl != null && !tmpl.toolsManifest.isEmpty()) {
+                sheet.addView(buildToolsBlock(tmpl, density));
+            }
             sheet.addView(buildModelsBlock(desc, activeConn, density));
 
             // Actions
@@ -639,7 +669,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 if (activeConn.strategy == AuthStrategy.API_KEY) {
                     showApiKeyDialog(desc, activeConn);
                 } else {
-                    Toast.makeText(this, "Managed by official account / CLI bridge", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Managed by official account / WebView session / CLI bridge", Toast.LENGTH_SHORT).show();
                 }
             });
             sheet.addView(editBtn);
@@ -652,7 +682,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             sheet.addView(disconnectBtn);
 
         } else {
-            // Connect choices
+            // Connect choices (OAuth / Device Flow / Gateway remain primary)
             TextView chooseLabel = new TextView(this);
             chooseLabel.setText("CHOOSE CONNECTION STRATEGY");
             chooseLabel.setTextColor(getColor(R.color.ocean_muted));
@@ -661,12 +691,25 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             chooseLabel.setPadding(0, 0, 0, (int) (10 * density));
             sheet.addView(chooseLabel);
 
-            Button directBtn = createPrimaryButton("Direct Connect", density);
-            directBtn.setOnClickListener(v -> {
-                dialog.dismiss();
-                showDirectConnectFlow(desc);
-            });
-            sheet.addView(directBtn);
+            if (!tmplIsCustomWebViewOnly(tmpl)) {
+                Button directBtn = createPrimaryButton("Direct Connect", density);
+                directBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    showDirectConnectFlow(desc);
+                });
+                sheet.addView(directBtn);
+            }
+
+            if (tmpl != null && !tmpl.loginUrl.isEmpty()) {
+                Button webViewBtn = tmplIsCustomWebViewOnly(tmpl)
+                        ? createPrimaryButton("Sign In via Built-In WebView", density)
+                        : createSecondaryButton("Sign In via Built-In WebView", density);
+                webViewBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    launchBuiltInWebViewAuth(tmpl);
+                });
+                sheet.addView(webViewBtn);
+            }
 
             if (ProviderRegistry.ID_OPENAI.equals(desc.id)) {
                 Button subscription = createSecondaryButton("Connect Codex Subscription via Gateway", density);
@@ -691,6 +734,34 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 });
                 sheet.addView(apiBtn);
             }
+
+            if (tmpl != null && (!tmpl.loginUrl.isEmpty() || !tmpl.apiBaseUrl.isEmpty())) {
+                Button fallbackBtn = createSecondaryButton("Manual Cookie / Token Backup", density);
+                fallbackBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    SessionCookieFallback.showDialog(
+                            this, desc.id, desc.title,
+                            tmpl.loginUrl,
+                            tmpl.preferredVerifyUrl(tmpl.verifyMethod),
+                            () -> {
+                                renderProviders();
+                                OceanMcpHostService.notifyToolsChanged();
+                            });
+                });
+                sheet.addView(fallbackBtn);
+            }
+        }
+
+        if (tmpl != null && tmpl.isCustom) {
+            Button deleteCustom = createSecondaryButton("Delete Custom Connection", density);
+            deleteCustom.setOnClickListener(v -> {
+                dialog.dismiss();
+                ProviderTemplateRegistry.deleteCustom(this, tmpl.id);
+                SessionCookieFallback.revoke(this, tmpl.id);
+                renderProviders();
+                Toast.makeText(this, "Removed " + tmpl.name, Toast.LENGTH_SHORT).show();
+            });
+            sheet.addView(deleteCustom);
         }
 
         Window window = dialog.getWindow();
@@ -762,6 +833,217 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         block.addView(createMetaRow("Usage Details", qs.formatSummary(), density));
         block.addView(createMetaRow("Source", qs.source, density));
         return block;
+    }
+
+    private static boolean tmplIsCustomWebViewOnly(ProviderTemplateRegistry.Template tmpl) {
+        return tmpl != null && tmpl.isCustom && ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(tmpl.authMode);
+    }
+
+    private View buildToolsBlock(ProviderTemplateRegistry.Template tmpl, float density) {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        block.setBackgroundResource(R.drawable.auth_field_background);
+        int pad = (int) (12 * density);
+        block.setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = (int) (12 * density);
+        block.setLayoutParams(lp);
+
+        TextView label = new TextView(this);
+        label.setText("EXPOSED TOOLS / MCP (" + tmpl.toolsManifest.size() + ")");
+        label.setTextColor(getColor(R.color.ocean_muted));
+        label.setTextSize(11f);
+        label.setTypeface(null, Typeface.BOLD);
+        label.setPadding(0, 0, 0, (int) (6 * density));
+        block.addView(label);
+
+        for (ProviderTemplateRegistry.ToolSpec spec : tmpl.toolsManifest) {
+            TextView line = new TextView(this);
+            line.setText("• " + spec.name + "  [" + spec.method + " " + (spec.path.isEmpty() ? "/" : spec.path) + "]");
+            line.setTextColor(getColor(R.color.ocean_ink));
+            line.setTextSize(11.5f);
+            line.setTypeface(Typeface.MONOSPACE);
+            line.setPadding(0, (int) (2 * density), 0, (int) (2 * density));
+            block.addView(line);
+        }
+        return block;
+    }
+
+    private void launchBuiltInWebViewAuth(ProviderTemplateRegistry.Template tmpl) {
+        if (tmpl == null || tmpl.loginUrl.isEmpty()) {
+            Toast.makeText(this, "No login URL configured for this template.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean optInMirror = OceanAuthJsonStore.isCookieMirrorEnabled(this);
+        Intent intent = SessionCookieFallback.createBrowserAuthIntent(
+                this,
+                tmpl.id,
+                tmpl.name,
+                tmpl.loginUrl,
+                tmpl.successUrlPattern,
+                tmpl.preferredVerifyUrl(ProviderTemplateRegistry.VERIFY_COOKIE_SESSION),
+                tmpl.apiBaseUrl,
+                optInMirror
+        );
+        authBrowserLauncher.launch(intent);
+    }
+
+    private void showAddCustomConnectionDialog() {
+        float density = getResources().getDisplayMetrics().density;
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackgroundResource(R.drawable.bottom_sheet_background);
+        int pad = (int) (20 * density);
+        sheet.setPadding(pad, (int) (12 * density), pad, (int) (24 * density));
+
+        View handle = new View(this);
+        handle.setBackgroundResource(R.drawable.bottom_sheet_handle);
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams((int) (36 * density), (int) (4 * density));
+        hLp.gravity = Gravity.CENTER_HORIZONTAL;
+        hLp.bottomMargin = (int) (14 * density);
+        sheet.addView(handle, hLp);
+
+        TextView heading = new TextView(this);
+        heading.setText("Add Custom Connection");
+        heading.setTextColor(getColor(R.color.ocean_ink));
+        heading.setTextSize(18f);
+        heading.setTypeface(null, Typeface.BOLD);
+        sheet.addView(heading);
+
+        TextView sub = new TextView(this);
+        sub.setText("Opens Login URL in Ocean's built-in WebView, verifies live, encrypts in Keystore, and registers tools on /mcp.");
+        sub.setTextColor(getColor(R.color.ocean_muted));
+        sub.setTextSize(12f);
+        sub.setPadding(0, (int) (4 * density), 0, (int) (10 * density));
+        sheet.addView(sub);
+
+        Field nameField = field("Service Name", "");
+        nameField.input.setHint("e.g. My Gateway / Vercel / HF");
+        sheet.addView(nameField.container);
+
+        Field loginField = field("Login URL (Built-In WebView)", "");
+        loginField.input.setHint("https://service.example.com/login");
+        sheet.addView(loginField.container);
+
+        Field apiField = field("Base API / /v1 Endpoint URL (optional)", "");
+        apiField.input.setHint("https://api.example.com/v1");
+        sheet.addView(apiField.container);
+
+        Field verifyField = field("Verify URL (auto-defaults if blank)", "");
+        verifyField.input.setHint("https://service.example.com/ or /v1/models");
+        sheet.addView(verifyField.container);
+
+        TextView modeLbl = new TextView(this);
+        modeLbl.setText("Auth Mode");
+        modeLbl.setTextColor(getColor(R.color.ocean_ink));
+        modeLbl.setTypeface(null, Typeface.BOLD);
+        modeLbl.setTextSize(12f);
+        modeLbl.setPadding(0, (int) (12 * density), 0, (int) (6 * density));
+        sheet.addView(modeLbl);
+
+        final String[] selectedMode = {ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE};
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button mCookie = createSecondaryButton("WebView Cookie", density);
+        Button mApi = createSecondaryButton("Bearer / Key", density);
+        Button mPkce = createSecondaryButton("OAuth PKCE", density);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(0, (int) (40 * density), 1f);
+        mp.setMarginEnd((int) (6 * density));
+        LinearLayout.LayoutParams mpLast = new LinearLayout.LayoutParams(0, (int) (40 * density), 1f);
+        modeRow.addView(mCookie, mp);
+        modeRow.addView(mApi, mp);
+        modeRow.addView(mPkce, mpLast);
+        sheet.addView(modeRow);
+
+        Runnable paintModes = () -> {
+            styleModeButton(mCookie, ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(selectedMode[0]));
+            styleModeButton(mApi, ProviderTemplateRegistry.AUTH_API_KEY.equals(selectedMode[0]));
+            styleModeButton(mPkce, ProviderTemplateRegistry.AUTH_OAUTH_PKCE.equals(selectedMode[0]));
+        };
+        paintModes.run();
+        mCookie.setOnClickListener(v -> { selectedMode[0] = ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE; paintModes.run(); });
+        mApi.setOnClickListener(v -> { selectedMode[0] = ProviderTemplateRegistry.AUTH_API_KEY; paintModes.run(); });
+        mPkce.setOnClickListener(v -> { selectedMode[0] = ProviderTemplateRegistry.AUTH_OAUTH_PKCE; paintModes.run(); });
+
+        CheckBox mirrorCb = new CheckBox(this);
+        mirrorCb.setText("Mirror encrypted v2_gcm envelope to ~/auth.json (0600)");
+        mirrorCb.setChecked(OceanAuthJsonStore.isCookieMirrorEnabled(this));
+        mirrorCb.setTextColor(getColor(R.color.ocean_muted));
+        mirrorCb.setTextSize(11.5f);
+        mirrorCb.setPadding(0, (int) (10 * density), 0, (int) (6 * density));
+        sheet.addView(mirrorCb);
+
+        TextView errText = new TextView(this);
+        errText.setTextColor(0xFFDC2626);
+        errText.setTextSize(12f);
+        errText.setVisibility(View.GONE);
+        errText.setPadding(0, (int) (4 * density), 0, (int) (8 * density));
+        sheet.addView(errText);
+
+        Button saveBtn = createPrimaryButton("Save & Connect", density);
+        saveBtn.setOnClickListener(v -> {
+            String name = nameField.input.getText().toString().trim();
+            String loginUrl = loginField.input.getText().toString().trim();
+            String apiUrl = apiField.input.getText().toString().trim();
+            String verifyUrl = verifyField.input.getText().toString().trim();
+            if (name.isEmpty()) {
+                errText.setText("Service Name is required.");
+                errText.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (loginUrl.isEmpty() && apiUrl.isEmpty()) {
+                errText.setText("Provide a Login URL or a Base API / /v1 Endpoint URL.");
+                errText.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(selectedMode[0]) && loginUrl.isEmpty()) {
+                errText.setText("WebView Session Cookie mode requires a Login URL.");
+                errText.setVisibility(View.VISIBLE);
+                return;
+            }
+            OceanAuthJsonStore.setCookieMirrorEnabled(this, mirrorCb.isChecked());
+            ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.createCustom(
+                    name, loginUrl, apiUrl, verifyUrl, selectedMode[0]);
+            ProviderTemplateRegistry.saveCustom(this, tmpl);
+            dialog.dismiss();
+            renderProviders();
+
+            ProviderDescriptor desc = ProviderTemplateRegistry.descriptorForCustom(tmpl, R.drawable.ic_connections);
+            if (ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(tmpl.authMode)) {
+                launchBuiltInWebViewAuth(tmpl);
+            } else if (ProviderTemplateRegistry.AUTH_API_KEY.equals(tmpl.authMode)) {
+                showApiKeyDialog(desc, null);
+            } else {
+                showProviderBottomSheet(desc);
+            }
+        });
+        sheet.addView(saveBtn);
+
+        Button cancelBtn = createSecondaryButton("Cancel", density);
+        cancelBtn.setOnClickListener(v -> dialog.dismiss());
+        sheet.addView(cancelBtn);
+
+        scroll.addView(sheet);
+        dialog.setContentView(scroll);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawableResource(android.R.color.transparent);
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dialog.show();
+    }
+
+    private void styleModeButton(Button b, boolean active) {
+        b.setAllCaps(false);
+        b.setTextSize(11f);
+        b.setBackgroundResource(active ? R.drawable.primary_button_background : R.drawable.button_secondary);
+        b.setTextColor(getColor(active ? R.color.ocean_background : R.color.ocean_ink));
     }
 
     private View buildModelsBlock(ProviderDescriptor desc, ProviderConnection conn, float density) {
@@ -1035,7 +1317,8 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                             System.currentTimeMillis()
                     );
                     connectionStore.save(conn);
-                    new studio.ocean.app.providers.auth.OceanAuthJsonStore(this).sync();
+                    new OceanAuthJsonStore(this).sync();
+                    OceanMcpHostService.notifyToolsChanged();
 
                     // Sync to BYOK manager for backward compatibility
                     try {
@@ -1103,14 +1386,19 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                             .setExplanation("Direct connect could not be completed. You can retry with official OAuth/API key, or use the encrypted manual login-cookie fallback.")
                             .setInlineError(error)
                             .setDetailsText(error)
-                            .setPositiveButton("Fallback: Login & Cookie", v ->
-                                    studio.ocean.app.providers.auth.SessionCookieFallback.showDialog(
-                                            ProvidersConnectActivity.this,
-                                            desc.id,
-                                            desc.title,
-                                            null,
-                                            null,
-                                            () -> renderProviders()))
+                            .setPositiveButton("WebView Login / Fallback", v -> {
+                                ProviderTemplateRegistry.Template t = ProviderTemplateRegistry.find(ProvidersConnectActivity.this, desc.id);
+                                SessionCookieFallback.showDialog(
+                                        ProvidersConnectActivity.this,
+                                        desc.id,
+                                        desc.title,
+                                        t != null ? t.loginUrl : null,
+                                        t != null ? t.preferredVerifyUrl(t.verifyMethod) : null,
+                                        () -> {
+                                            renderProviders();
+                                            OceanMcpHostService.notifyToolsChanged();
+                                        });
+                            })
                             .setNegativeButton("Dismiss", null)
                             .show();
                 });
@@ -1131,7 +1419,10 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         if (OceanGatewayManager.get(this).acceptReturn(data)) return;
         boolean isOceanCallback = "ocean".equalsIgnoreCase(data.getScheme()) && "auth".equalsIgnoreCase(data.getHost());
         boolean isStudioCallback = "studio.ocean.app".equalsIgnoreCase(data.getScheme()) && "oauth".equalsIgnoreCase(data.getHost());
-        if (!isOceanCallback && !isStudioCallback) return;
+        boolean isLoopbackCallback = "http".equalsIgnoreCase(data.getScheme())
+                && ("127.0.0.1".equals(data.getHost()) || "localhost".equals(data.getHost()))
+                && "/callback".equals(data.getPath());
+        if (!isOceanCallback && !isStudioCallback && !isLoopbackCallback) return;
 
         Toast.makeText(this, "Verifying account authorization…", Toast.LENGTH_SHORT).show();
         authOrchestrator.handleCallback(data, new AuthOrchestrator.AuthFlowCallback() {
@@ -1142,6 +1433,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 runOnUiThread(() -> {
                     Toast.makeText(ProvidersConnectActivity.this, "Connected account successfully verified", Toast.LENGTH_LONG).show();
                     renderProviders();
+                    OceanMcpHostService.notifyToolsChanged();
                 });
             }
             @Override public void onFailure(String error) {
@@ -1241,10 +1533,12 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                         return;
                     }
                     connectionStore.delete(conn.id);
-                    new studio.ocean.app.providers.auth.OceanAuthJsonStore(this).sync();
                     if (conn.credentialRef != null) {
                         credentialVault.delete(conn.credentialRef);
                     }
+                    credentialVault.deleteRecord(desc.id);
+                    new OceanAuthJsonStore(this).sync();
+                    OceanMcpHostService.notifyToolsChanged();
                     Toast.makeText(this, desc.title + " disconnected", Toast.LENGTH_SHORT).show();
                     renderProviders();
                 })

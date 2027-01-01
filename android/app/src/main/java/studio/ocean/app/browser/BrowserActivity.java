@@ -19,6 +19,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -42,17 +43,30 @@ import studio.ocean.app.browser.core.NavigationPolicy;
 import studio.ocean.app.browser.normal.BrowserHistoryStore;
 import studio.ocean.app.browser.secure.SecureBrowserActivity;
 import studio.ocean.app.browser.storage.SessionVault;
+import studio.ocean.app.providers.ProviderTemplateRegistry;
+import studio.ocean.app.providers.auth.OceanAuthJsonStore;
+import studio.ocean.app.providers.auth.SessionCookieFallback;
 
 /**
  * Normal persistent browser activity (PDF 4 & PDF 5).
  * Preserves persistent history in SQLite (BrowserHistoryStore), multi-tab state with PIN/biometric locking,
  * saved sessions in SessionVault, and standard browsing state.
+ * Also supports opt-in Auth Session Capture mode using CookieManager + CredentialVault AES-256-GCM.
  *
  * CRITICAL RULE: Never wipes or collapses into ephemeral private mode.
  */
 public final class BrowserActivity extends AppCompatActivity {
 
     public static final String EXTRA_INITIAL_URL = "browser_initial_url";
+    public static final String EXTRA_AUTH_CAPTURE_ID = "ocean_auth_capture_id";
+    public static final String EXTRA_AUTH_CAPTURE_NAME = "ocean_auth_capture_name";
+    public static final String EXTRA_AUTH_SUCCESS_PATTERN = "ocean_auth_success_pattern";
+    public static final String EXTRA_AUTH_VERIFY_URL = "ocean_auth_verify_url";
+    public static final String EXTRA_AUTH_VERIFY_METHOD = "ocean_auth_verify_method";
+    public static final String EXTRA_AUTH_API_BASE_URL = "ocean_auth_api_base_url";
+    public static final String EXTRA_AUTH_OPT_IN_MIRROR = "ocean_auth_opt_in_mirror";
+    public static final String EXTRA_AUTH_AUTO_CAPTURE = "ocean_auth_auto_capture";
+
     private static final String PREF_LOCK = "ocean_browser_security_pref";
     private static final String KEY_PIN = "browser_tab_lock_pin";
 
@@ -68,8 +82,24 @@ public final class BrowserActivity extends AppCompatActivity {
     private LinearLayout errorPanel;
     private TextView errorTitle;
     private TextView errorMessage;
+    private LinearLayout authBar;
+    private TextView authTitle;
+    private TextView authStatus;
+    private Button authSaveBtn;
+    private CheckBox authMirrorCb;
     private boolean urlBarFocused;
     private boolean desktopSite;
+
+    @Nullable private String authCaptureId;
+    @Nullable private String authCaptureName;
+    @Nullable private String authLoginUrl;
+    @Nullable private String authSuccessPattern;
+    @Nullable private String authVerifyUrl;
+    @Nullable private String authVerifyMethod;
+    @Nullable private String authApiBaseUrl;
+    private boolean authAutoCapture;
+    private boolean authCaptureInFlight;
+    private boolean authAutoTried;
 
     @Nullable private BrowserHistoryStore historyStore;
     @Nullable private SessionVault sessionVault;
@@ -83,6 +113,7 @@ public final class BrowserActivity extends AppCompatActivity {
         sessionVault = new SessionVault(this);
 
         bindViews();
+        initAuthCaptureMode(getIntent());
         configureWebView();
         wireActions();
 
@@ -121,6 +152,41 @@ public final class BrowserActivity extends AppCompatActivity {
         errorPanel = findViewById(R.id.browser_error_panel);
         errorTitle = findViewById(R.id.browser_error_title);
         errorMessage = findViewById(R.id.browser_error_message);
+        authBar = findViewById(R.id.browser_auth_bar);
+        authTitle = findViewById(R.id.browser_auth_title);
+        authStatus = findViewById(R.id.browser_auth_status);
+        authSaveBtn = findViewById(R.id.browser_auth_save_btn);
+        authMirrorCb = findViewById(R.id.browser_auth_mirror_cb);
+    }
+
+    private void initAuthCaptureMode(@Nullable Intent intent) {
+        if (intent == null) return;
+        String id = intent.getStringExtra(EXTRA_AUTH_CAPTURE_ID);
+        if (id == null || id.trim().isEmpty()) return;
+        authCaptureId = id.trim();
+        authCaptureName = intent.getStringExtra(EXTRA_AUTH_CAPTURE_NAME);
+        if (authCaptureName == null || authCaptureName.trim().isEmpty()) authCaptureName = authCaptureId;
+        authLoginUrl = intent.getStringExtra(EXTRA_INITIAL_URL);
+        authSuccessPattern = intent.getStringExtra(EXTRA_AUTH_SUCCESS_PATTERN);
+        authVerifyUrl = intent.getStringExtra(EXTRA_AUTH_VERIFY_URL);
+        authVerifyMethod = intent.getStringExtra(EXTRA_AUTH_VERIFY_METHOD);
+        if (authVerifyMethod == null || authVerifyMethod.trim().isEmpty()) {
+            authVerifyMethod = ProviderTemplateRegistry.VERIFY_COOKIE_SESSION;
+        }
+        authApiBaseUrl = intent.getStringExtra(EXTRA_AUTH_API_BASE_URL);
+        authAutoCapture = intent.getBooleanExtra(EXTRA_AUTH_AUTO_CAPTURE, false);
+        boolean mirror = intent.getBooleanExtra(EXTRA_AUTH_OPT_IN_MIRROR,
+                OceanAuthJsonStore.isCookieMirrorEnabled(this));
+
+        if (authBar != null) authBar.setVisibility(View.VISIBLE);
+        if (authTitle != null) authTitle.setText("Sign in: " + authCaptureName);
+        if (authMirrorCb != null) authMirrorCb.setChecked(mirror);
+        if (authStatus != null) {
+            authStatus.setText("Sign in to " + authCaptureName + ". Cookies are read only after login and sealed in Android Keystore (AES-256-GCM).");
+        }
+        if (authSaveBtn != null) {
+            authSaveBtn.setOnClickListener(v -> captureAndVerifyAuthSession(true));
+        }
     }
 
     private void wireActions() {
@@ -202,8 +268,11 @@ public final class BrowserActivity extends AppCompatActivity {
                     currentTab().url = url;
                     updateUrlBar(url);
                     saveWebState();
-                    if (historyStore != null) {
+                    if (historyStore != null && authCaptureId == null) {
                         historyStore.recordVisit(url, currentTab().title);
+                    }
+                    if (authCaptureId != null) {
+                        handleAuthPageFinished(url);
                     }
                 }
                 updateTabBadge();
@@ -238,6 +307,115 @@ public final class BrowserActivity extends AppCompatActivity {
                         .show();
             }
         }));
+    }
+
+    private void handleAuthPageFinished(@Nullable String url) {
+        if (authCaptureId == null || url == null) return;
+        boolean matched = ProviderTemplateRegistry.matchesSuccessUrl(
+                authLoginUrl, authSuccessPattern, authVerifyUrl, url);
+        if (!matched) {
+            if (authStatus != null) {
+                authStatus.setTextColor(0xFF8C9AA2);
+                authStatus.setText("Waiting for sign-in completion on " + extractDomain(url) + "…");
+            }
+            return;
+        }
+        // Highlight Save Session & Connect in mint accent once login completion URL is reached.
+        if (authSaveBtn != null) {
+            authSaveBtn.setBackgroundColor(0xFF2ED4A7);
+            authSaveBtn.setTextColor(0xFF052019);
+            authSaveBtn.setText("✓ Save Session & Connect");
+        }
+        if (authStatus != null) {
+            authStatus.setTextColor(0xFF2ED4A7);
+            authStatus.setText("Login detected on " + extractDomain(url) + ". Tap 'Save Session & Connect' to verify & encrypt.");
+        }
+        if (authAutoCapture && !authAutoTried && !authCaptureInFlight) {
+            authAutoTried = true;
+            captureAndVerifyAuthSession(false);
+        }
+    }
+
+    private void captureAndVerifyAuthSession(boolean userInitiated) {
+        if (authCaptureId == null || authCaptureInFlight) return;
+        String currentUrl = webView != null && webView.getUrl() != null ? webView.getUrl() : authLoginUrl;
+        CookieManager cm = CookieManager.getInstance();
+        cm.flush();
+        String c1 = currentUrl != null ? cm.getCookie(currentUrl) : null;
+        String c2 = (authVerifyUrl != null && !authVerifyUrl.isEmpty()) ? cm.getCookie(authVerifyUrl) : null;
+        String c3 = (authApiBaseUrl != null && !authApiBaseUrl.isEmpty()) ? cm.getCookie(authApiBaseUrl) : null;
+        String merged = SessionCookieFallback.mergeCookies(c1, c2, c3);
+        String clean = SessionCookieFallback.sanitizeCredential(merged);
+        if (clean == null) {
+            if (userInitiated && authStatus != null) {
+                authStatus.setTextColor(0xFFEF4444);
+                authStatus.setText("No authenticated session cookies found yet for this origin. Finish signing in first.");
+            }
+            return;
+        }
+
+        final String verifyTarget = (authVerifyUrl != null && !authVerifyUrl.trim().isEmpty())
+                ? authVerifyUrl.trim()
+                : (currentUrl != null ? currentUrl : "");
+        final String verifyMode = authVerifyMethod != null
+                ? authVerifyMethod : ProviderTemplateRegistry.VERIFY_COOKIE_SESSION;
+        final boolean mirrorOptIn = authMirrorCb != null && authMirrorCb.isChecked();
+
+        authCaptureInFlight = true;
+        if (authSaveBtn != null) {
+            authSaveBtn.setEnabled(false);
+            authSaveBtn.setText("Verifying…");
+        }
+        if (authStatus != null) {
+            authStatus.setTextColor(0xFF8C9AA2);
+            authStatus.setText("Verifying live session with " + extractDomain(verifyTarget) + " (no redirects accepted)…");
+        }
+
+        new Thread(() -> {
+            SessionCookieFallback.VerifyResult res = SessionCookieFallback.verifyLive(verifyTarget, clean, verifyMode);
+            runOnUiThread(() -> {
+                authCaptureInFlight = false;
+                if (!res.ok) {
+                    if (authSaveBtn != null) {
+                        authSaveBtn.setEnabled(true);
+                        authSaveBtn.setText("Save Session & Connect");
+                    }
+                    if (authStatus != null) {
+                        authStatus.setTextColor(0xFFEF4444);
+                        authStatus.setText("✗ " + res.message);
+                    }
+                    return;
+                }
+                try {
+                    SessionCookieFallback.saveEncryptedConnection(
+                            BrowserActivity.this,
+                            authCaptureId,
+                            authCaptureName != null ? authCaptureName : authCaptureId,
+                            authApiBaseUrl,
+                            verifyTarget,
+                            clean,
+                            verifyMode,
+                            mirrorOptIn
+                    );
+                    Toast.makeText(BrowserActivity.this,
+                            (authCaptureName != null ? authCaptureName : authCaptureId) + " connected (encrypted)",
+                            Toast.LENGTH_SHORT).show();
+                    Intent result = new Intent();
+                    result.putExtra(EXTRA_AUTH_CAPTURE_ID, authCaptureId);
+                    setResult(RESULT_OK, result);
+                    finish();
+                } catch (SecurityException se) {
+                    if (authSaveBtn != null) {
+                        authSaveBtn.setEnabled(true);
+                        authSaveBtn.setText("Save Session & Connect");
+                    }
+                    if (authStatus != null) {
+                        authStatus.setTextColor(0xFFEF4444);
+                        authStatus.setText("✗ Keystore unavailable (fail-closed): " + se.getMessage());
+                    }
+                }
+            });
+        }, "ocean-webview-session-verify").start();
     }
 
     private DownloadListener downloadListener() {

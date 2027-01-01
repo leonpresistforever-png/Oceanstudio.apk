@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
@@ -19,9 +20,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -38,6 +42,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import studio.ocean.app.OceanPaths;
 import studio.ocean.app.library.OceanLibraryStore;
+import studio.ocean.app.providers.ProviderTemplateRegistry;
+import studio.ocean.app.providers.auth.AuthSessionManager;
+import studio.ocean.app.providers.auth.AuthTransaction;
+import studio.ocean.app.providers.auth.SessionCookieFallback;
+import studio.ocean.app.providers.model.ConnectionStatus;
+import studio.ocean.app.providers.model.ProviderConnection;
+import studio.ocean.app.providers.state.CredentialVault;
+import studio.ocean.app.providers.state.ProviderConnectionStore;
 import studio.ocean.app.render.OceanViewportActivity;
 
 /**
@@ -76,6 +88,14 @@ public final class OceanMcpHostService extends Service {
     }
 
     public static OceanMcpHostService getActive() { return instance; }
+
+    public static void notifyToolsChanged() {
+        OceanMcpHostService svc = instance;
+        if (svc != null && svc.running) {
+            int count = ProviderTemplateRegistry.listConnectedTools(svc).size();
+            svc.addLog("MCP tools refreshed (" + count + " connected provider tool" + (count == 1 ? "" : "s") + ")");
+        }
+    }
 
     @Override public void onCreate() {
         super.onCreate();
@@ -388,14 +408,24 @@ public final class OceanMcpHostService extends Service {
                 } else if ("authorization".equals(k)) auth = v;
             }
 
+            String rawTarget = reqLine[1];
             if ("GET".equals(method) && "/health".equals(path)) {
+                int provToolCount = ProviderTemplateRegistry.listConnectedTools(this).size();
                 JSONObject h = new JSONObject()
                         .put("ok", true)
                         .put("service", "ocean-mcp-host")
                         .put("protocolVersion", PROTOCOL_VERSION)
                         .put("approvalMode", approvalMode)
-                        .put("toolCount", buildTools().length());
+                        .put("toolCount", buildTools().length())
+                        .put("providerToolCount", provToolCount)
+                        .put("connectedProviders", countConnectedProviders());
                 sendJson(out, 200, h);
+                return;
+            }
+
+            // OAuth / WebView redirect callback route on http://127.0.0.1:<port>/callback
+            if ("GET".equals(method) && "/callback".equals(path)) {
+                handleLoopbackCallback(out, rawTarget);
                 return;
             }
 
@@ -404,8 +434,23 @@ public final class OceanMcpHostService extends Service {
                 return;
             }
 
+            // Local OpenAI-compatible proxy routes for terminal & CLIs (raw cookies/tokens stay strictly in-process)
+            if ("GET".equals(method) && "/v1/models".equals(path)) {
+                sendJson(out, 200, listActiveProxyModels());
+                return;
+            }
+
+            if ("POST".equals(method) && "/v1/chat/completions".equals(path)) {
+                byte[] reqBody = readExact(in, contentLength);
+                JSONObject proxyRes = proxyChatCompletions(new String(reqBody, StandardCharsets.UTF_8));
+                int status = proxyRes.optInt("_status", 200);
+                String bodyText = proxyRes.optString("_body", "{}");
+                send(out, status, "application/json", bodyText.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
             if (!"/mcp".equals(path)) {
-                sendJson(out, 404, new JSONObject().put("error", "POST JSON-RPC 2.0 to /mcp"));
+                sendJson(out, 404, new JSONObject().put("error", "Routes: POST /mcp, GET /callback, GET /v1/models, POST /v1/chat/completions, GET /health"));
                 return;
             }
 
@@ -462,10 +507,10 @@ public final class OceanMcpHostService extends Service {
                 return resp.put("result", new JSONObject()
                         .put("protocolVersion", PROTOCOL_VERSION)
                         .put("capabilities", new JSONObject()
-                                .put("tools", new JSONObject().put("listChanged", false))
+                                .put("tools", new JSONObject().put("listChanged", true))
                                 .put("resources", new JSONObject())
                                 .put("prompts", new JSONObject()))
-                        .put("serverInfo", new JSONObject().put("name", "ocean-mcp-host").put("version", "1.0.0")));
+                        .put("serverInfo", new JSONObject().put("name", "ocean-mcp-host").put("version", "1.1.0")));
             }
             if ("ping".equals(method)) return resp.put("result", new JSONObject());
             if ("tools/list".equals(method)) return resp.put("result", new JSONObject().put("tools", buildTools()));
@@ -696,7 +741,211 @@ public final class OceanMcpHostService extends Service {
             return textResult(res, true);
         }
 
+        // Dynamic connected provider tools exposed from ProviderTemplateRegistry
+        for (ProviderTemplateRegistry.ConnectedTool ct : ProviderTemplateRegistry.listConnectedTools(this)) {
+            if (ct.spec.name.equals(name)) {
+                return callProviderTool(ct, args);
+            }
+        }
+
         return textResult(new JSONObject().put("error", "Unknown tool: " + name), true);
+    }
+
+    private int countConnectedProviders() {
+        int count = 0;
+        for (ProviderConnection c : new ProviderConnectionStore(this).listAll()) {
+            if (c.status == ConnectionStatus.CONNECTED) count++;
+        }
+        return count;
+    }
+
+    private void handleLoopbackCallback(OutputStream out, String rawTarget) throws IOException {
+        try {
+            Uri uri = Uri.parse("http://127.0.0.1:" + port + rawTarget);
+            String state = uri.getQueryParameter("state");
+            String code = uri.getQueryParameter("code");
+            String error = uri.getQueryParameter("error");
+            if (state == null || state.trim().isEmpty()) {
+                byte[] b = "<html><body style='font-family:sans-serif;background:#0B0F11;color:#EF6B6B;padding:32px;'><h2>Missing state parameter</h2></body></html>".getBytes(StandardCharsets.UTF_8);
+                send(out, 400, "text/html; charset=utf-8", b);
+                return;
+            }
+            AuthSessionManager mgr = new AuthSessionManager(this);
+            AuthTransaction tx = mgr.getTransactionByState(state);
+            if (tx == null || tx.replayConsumed) {
+                byte[] b = "<html><body style='font-family:sans-serif;background:#0B0F11;color:#EF6B6B;padding:32px;'><h2>Invalid or expired callback state</h2></body></html>".getBytes(StandardCharsets.UTF_8);
+                send(out, 400, "text/html; charset=utf-8", b);
+                return;
+            }
+            if (error != null && !error.isEmpty()) {
+                mgr.updatePhase(tx.id, AuthTransaction.PHASE_FAILED);
+                addLog("Callback error for " + tx.providerId + ": " + error);
+            } else if (code != null && !code.isEmpty()) {
+                mgr.updatePhase(tx.id, AuthTransaction.PHASE_CODE_RECEIVED);
+                addLog("Callback received for " + tx.providerId);
+                Intent forward = new Intent(this, studio.ocean.app.providers.ProvidersConnectActivity.class);
+                forward.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                forward.setData(uri);
+                try { startActivity(forward); } catch (Throwable ignored) {}
+            }
+            byte[] okHtml = ("<html><body style='font-family:sans-serif;text-align:center;padding:40px;background:#0B0F11;color:#F1F5F7;'>"
+                    + "<h2 style='color:#2ED4A7;'>Ocean Studio Callback Received</h2>"
+                    + "<p style='color:#8C9AA2;'>You can return to Ocean Studio while your connection finishes verifying.</p>"
+                    + "</body></html>").getBytes(StandardCharsets.UTF_8);
+            send(out, 200, "text/html; charset=utf-8", okHtml);
+        } catch (Throwable t) {
+            sendJson(out, 400, new JSONObject().put("error", "Invalid callback request"));
+        }
+    }
+
+    private JSONObject listActiveProxyModels() throws Exception {
+        JSONArray data = new JSONArray();
+        for (ProviderConnection c : new ProviderConnectionStore(this).listAll()) {
+            if (c.status != ConnectionStatus.CONNECTED) continue;
+            JSONObject entry = new JSONObject()
+                    .put("id", (c.selectedModel == null || c.selectedModel.isEmpty()) ? c.providerId : c.selectedModel)
+                    .put("object", "model")
+                    .put("owned_by", c.providerId)
+                    .put("strategy", c.strategy != null ? c.strategy.name() : "UNKNOWN");
+            data.put(entry);
+        }
+        return new JSONObject().put("object", "list").put("data", data);
+    }
+
+    private JSONObject proxyChatCompletions(String rawBody) {
+        JSONObject out = new JSONObject();
+        try {
+            JSONObject req = new JSONObject(rawBody == null || rawBody.trim().isEmpty() ? "{}" : rawBody);
+            String requestedModel = req.optString("model", "").trim();
+            ProviderConnectionStore store = new ProviderConnectionStore(this);
+            ProviderConnection chosen = null;
+            for (ProviderConnection c : store.listAll()) {
+                if (c.status != ConnectionStatus.CONNECTED) continue;
+                if (c.baseUrl == null || c.baseUrl.isEmpty()) continue;
+                if (!requestedModel.isEmpty() && requestedModel.equals(c.selectedModel)) {
+                    chosen = c;
+                    break;
+                }
+                if (chosen == null && (c.baseUrl.contains("/v1") || c.baseUrl.contains("openai")
+                        || c.baseUrl.contains("groq") || c.baseUrl.contains("deepseek")
+                        || c.baseUrl.contains("mistral") || c.baseUrl.contains("openrouter"))) {
+                    chosen = c;
+                }
+            }
+            if (chosen == null) {
+                return out.put("_status", 503).put("_body", new JSONObject()
+                        .put("error", "No connected OpenAI-compatible provider session active.").toString());
+            }
+            String base = chosen.baseUrl.endsWith("/") ? chosen.baseUrl.substring(0, chosen.baseUrl.length() - 1) : chosen.baseUrl;
+            String target = base.endsWith("/chat/completions") ? base : base + "/chat/completions";
+            boolean isLoopback = target.startsWith("http://127.0.0.1:") || target.startsWith("http://localhost:");
+            if (!target.startsWith("https://") && !isLoopback) {
+                return out.put("_status", 400).put("_body", new JSONObject().put("error", "Upstream must use HTTPS or loopback").toString());
+            }
+            HttpURLConnection conn = (HttpURLConnection) (isLoopback
+                    ? new URL(target).openConnection(Proxy.NO_PROXY)
+                    : new URL(target).openConnection());
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(60000);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Accept", "application/json");
+            if (!applyConnectionAuth(chosen, conn)) {
+                conn.disconnect();
+                return out.put("_status", 401).put("_body", new JSONObject().put("error", "Provider credentials unavailable in Keystore").toString());
+            }
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(req.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            InputStream stream = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            if (stream != null) pipe(stream, buf);
+            conn.disconnect();
+            return out.put("_status", code).put("_body", buf.toString("UTF-8"));
+        } catch (Throwable t) {
+            try {
+                return out.put("_status", 502).put("_body", new JSONObject().put("error", String.valueOf(t.getMessage())).toString());
+            } catch (Throwable ignored) {
+                return out;
+            }
+        }
+    }
+
+    private JSONObject callProviderTool(ProviderTemplateRegistry.ConnectedTool ct, JSONObject args) throws Exception {
+        ProviderConnection connObj = new ProviderConnectionStore(this).findByProviderId(ct.providerId);
+        if (connObj == null || connObj.status != ConnectionStatus.CONNECTED) {
+            return textResult(new JSONObject().put("error", "Provider not connected: " + ct.providerId), true);
+        }
+        String base = ct.baseUrl == null ? "" : ct.baseUrl.trim();
+        if (base.isEmpty()) {
+            return textResult(new JSONObject().put("error", "No API base URL configured for " + ct.providerName), true);
+        }
+        String resolvedPath = ct.spec.path;
+        if (args != null) {
+            java.util.Iterator<String> keys = args.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                String placeholder = "{" + k + "}";
+                if (resolvedPath.contains(placeholder)) {
+                    resolvedPath = resolvedPath.replace(placeholder, java.net.URLEncoder.encode(args.optString(k, ""), "UTF-8"));
+                }
+            }
+        }
+        String cleanBase = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
+        String target = resolvedPath.startsWith("http") ? resolvedPath : (cleanBase + resolvedPath);
+        boolean isLoopback = target.startsWith("http://127.0.0.1:") || target.startsWith("http://localhost:");
+        if (!target.startsWith("https://") && !isLoopback) {
+            return textResult(new JSONObject().put("error", "Blocked non-HTTPS upstream URL"), true);
+        }
+        HttpURLConnection http = (HttpURLConnection) (isLoopback
+                ? new URL(target).openConnection(Proxy.NO_PROXY)
+                : new URL(target).openConnection());
+        http.setRequestMethod(ct.spec.method);
+        http.setInstanceFollowRedirects(false);
+        http.setConnectTimeout(10000);
+        http.setReadTimeout(20000);
+        http.setRequestProperty("Accept", "application/json");
+        http.setRequestProperty("User-Agent", "OceanStudio-MCP/1.1");
+        if (!applyConnectionAuth(connObj, http)) {
+            http.disconnect();
+            return textResult(new JSONObject().put("error", "Could not decrypt provider credentials from Android Keystore"), true);
+        }
+        if ("POST".equals(ct.spec.method) && args != null && args.has("body")) {
+            http.setDoOutput(true);
+            http.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream os = http.getOutputStream()) {
+                os.write(args.get("body").toString().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        int code = http.getResponseCode();
+        InputStream in = code >= 200 && code < 400 ? http.getInputStream() : http.getErrorStream();
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        if (in != null) pipe(in, buf);
+        http.disconnect();
+        String responseText = buf.toString("UTF-8");
+        if (responseText.length() > 65536) responseText = responseText.substring(0, 65536) + "\n...[truncated]";
+        JSONObject result = new JSONObject()
+                .put("provider", ct.providerName)
+                .put("tool", ct.spec.name)
+                .put("httpStatus", code)
+                .put("response", responseText);
+        return textResult(result, code < 200 || code >= 300);
+    }
+
+    private boolean applyConnectionAuth(ProviderConnection connObj, HttpURLConnection http) {
+        if (connObj.credentialRef == null || connObj.credentialRef.isEmpty()) return false;
+        if (connObj.credentialRef.startsWith("fallback_session_")) {
+            boolean isCookie = connObj.scopes != null && connObj.scopes.contains("session:cookie");
+            return SessionCookieFallback.applyAuthHeader(this, connObj.providerId, http,
+                    isCookie ? ProviderTemplateRegistry.VERIFY_COOKIE_SESSION : ProviderTemplateRegistry.VERIFY_BEARER_API);
+        }
+        String secret = new CredentialVault(this).retrieve(connObj.credentialRef);
+        if (secret == null || secret.isEmpty()) return false;
+        http.setRequestProperty("Authorization", "Bearer " + secret);
+        return true;
     }
 
     private JSONObject execShell(String command, String cwd, int timeoutSec) throws Exception {
@@ -796,8 +1045,8 @@ public final class OceanMcpHostService extends Service {
         return f.isAbsolute() ? f : new File(paths.home(), p);
     }
 
-    private static JSONArray buildTools() throws Exception {
-        return new JSONArray()
+    private JSONArray buildTools() throws Exception {
+        JSONArray tools = new JSONArray()
                 .put(tool("ocean_capabilities", "Inspect real Ocean Terminal tools, Flare VFX capabilities, Library path, and Viewport availability.", new JSONObject()))
                 .put(tool("ocean_approval_status", "Check batch/session approval policy.", new JSONObject()))
                 .put(tool("ocean_exec", "Run a shell command in Ocean Terminal.", new JSONObject().put("command", strSchema("Shell command")).put("cwd", strSchema("Working dir"))))
@@ -814,6 +1063,19 @@ public final class OceanMcpHostService extends Service {
                 .put(tool("ocean_flare_luau", "Generate Roblox Studio Luau VFX assembly script.", new JSONObject().put("name", strSchema("Effect name")).put("textureId", strSchema("rbxassetid://..."))))
                 .put(tool("ocean_viewport_render", "Open and render a 2D PNG/JPG/WebP or 3D OBJ/GLB in the live native Ocean Viewport.", new JSONObject().put("path", strSchema("Asset id or file path"))))
                 .put(tool("ocean_viewport_screenshot", "Capture live PNG screenshot of Ocean Viewport for visual inspection.", new JSONObject()));
+
+        for (ProviderTemplateRegistry.ConnectedTool ct : ProviderTemplateRegistry.listConnectedTools(this)) {
+            JSONObject props = new JSONObject();
+            if ("POST".equals(ct.spec.method)) {
+                props.put("body", new JSONObject().put("type", "object").put("description", "JSON request payload"));
+            }
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\{([^}]+)\\}").matcher(ct.spec.path);
+            while (m.find()) {
+                props.put(m.group(1), strSchema("Path/query value for " + m.group(1)));
+            }
+            tools.put(tool(ct.spec.name, "[" + ct.providerName + "] " + ct.spec.description, props));
+        }
+        return tools;
     }
 
     private static JSONObject tool(String name, String desc, JSONObject props) throws Exception {
@@ -883,7 +1145,9 @@ public final class OceanMcpHostService extends Service {
     }
 
     private static void send(OutputStream out, int code, String contentType, byte[] body) throws IOException {
-        String status = code == 200 ? "OK" : code == 202 ? "Accepted" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized" : "Not Found";
+        String status = code == 200 ? "OK" : code == 202 ? "Accepted" : code == 204 ? "No Content"
+                : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized"
+                : code == 502 ? "Bad Gateway" : code == 503 ? "Service Unavailable" : "Not Found";
         String hdr = "HTTP/1.1 " + code + " " + status + "\r\n"
                 + "Content-Type: " + contentType + "\r\n"
                 + "Content-Length: " + body.length + "\r\n"
