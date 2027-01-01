@@ -64,50 +64,96 @@ public final class OceanViewportActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         ACTIVE.set(this);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xFF141416);
+        getWindow().setStatusBarColor(0xFF080B0D);
+        getWindow().setNavigationBarColor(0xFF080B0D);
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xFF080B0D);
+
+        stage = new FrameLayout(this);
+        root.addView(stage, new FrameLayout.LayoutParams(-1, -1));
+
+        // Floating glassmorphic top bar
+        LinearLayout topCard = new LinearLayout(this);
+        topCard.setOrientation(LinearLayout.VERTICAL);
+        topCard.setPadding(dp(14), dp(10), dp(14), dp(10));
+        android.graphics.drawable.GradientDrawable topBg = new android.graphics.drawable.GradientDrawable();
+        topBg.setColor(0xD60F1518);
+        topBg.setCornerRadius(dp(16));
+        topBg.setStroke(dp(1), 0xFF233238);
+        topCard.setBackground(topBg);
+
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        Button closeBtn = barBtn("←");
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(36), dp(32));
+        closeLp.rightMargin = dp(10);
+        closeBtn.setLayoutParams(closeLp);
+        closeBtn.setPadding(0, 0, 0, 0);
+        closeBtn.setOnClickListener(v -> finish());
+        headerRow.addView(closeBtn);
 
         TextView title = new TextView(this);
         title.setText("Ocean Viewport");
-        title.setTextColor(0xFFF4F4F5);
-        title.setTextSize(17f);
+        title.setTextColor(0xFFF1F5F7);
+        title.setTextSize(16f);
         title.setTypeface(null, Typeface.BOLD);
-        bar.addView(title, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        headerRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        Button wireBtn = barBtn("Wire");
-        wireBtn.setOnClickListener(v -> {
-            if (view3d != null) view3d.toggleWire();
-        });
-        Button flipBtn = barBtn("4x4");
-        flipBtn.setOnClickListener(v -> {
-            if (view2d != null) view2d.toggleFlipbook();
-        });
+        TextView modeBadge = new TextView(this);
+        modeBadge.setText("GLES 2.0");
+        modeBadge.setTextSize(9f);
+        modeBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        modeBadge.setTextColor(0xFF2ED4A7);
+        modeBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
+        android.graphics.drawable.GradientDrawable badgeBg = new android.graphics.drawable.GradientDrawable();
+        badgeBg.setColor(0xFF123029);
+        badgeBg.setCornerRadius(dp(999));
+        badgeBg.setStroke(dp(1), 0xFF2ED4A7);
+        modeBadge.setBackground(badgeBg);
+        headerRow.addView(modeBadge);
+        topCard.addView(headerRow);
+
+        status = new TextView(this);
+        status.setTextColor(0xFF8C9AA2);
+        status.setTextSize(11f);
+        status.setTypeface(Typeface.MONOSPACE);
+        status.setPadding(0, dp(6), 0, 0);
+        topCard.addView(status);
+
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        topLp.setMargins(dp(12), dp(12), dp(12), 0);
+        root.addView(topCard, topLp);
+
+        // Floating bottom dock toolbar
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.HORIZONTAL);
+        dock.setGravity(Gravity.CENTER);
+        dock.setPadding(dp(8), dp(8), dp(8), dp(8));
+        android.graphics.drawable.GradientDrawable dockBg = new android.graphics.drawable.GradientDrawable();
+        dockBg.setColor(0xDC0F1518);
+        dockBg.setCornerRadius(dp(18));
+        dockBg.setStroke(dp(1), 0xFF233238);
+        dock.setBackground(dockBg);
+
+        Button wireBtn = barBtn("Wireframe");
+        wireBtn.setOnClickListener(v -> { if (view3d != null) view3d.toggleWire(); });
+        Button flipBtn = barBtn("4×4 Flip");
+        flipBtn.setOnClickListener(v -> { if (view2d != null) view2d.toggleFlipbook(); });
         Button resetBtn = barBtn("Reset");
         resetBtn.setOnClickListener(v -> {
             if (view3d != null) view3d.reset();
             if (view2d != null) view2d.reset();
         });
-        bar.addView(wireBtn);
-        bar.addView(flipBtn);
-        bar.addView(resetBtn);
-        root.addView(bar);
+        dock.addView(wireBtn);
+        dock.addView(flipBtn);
+        dock.addView(resetBtn);
 
-        status = new TextView(this);
-        status.setTextColor(0xFFA1A1AA);
-        status.setTextSize(12f);
-        status.setPadding(dp(12), dp(2), dp(12), dp(6));
-        root.addView(status);
+        FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        dockLp.bottomMargin = dp(18);
+        root.addView(dock, dockLp);
 
-        stage = new FrameLayout(this);
-        root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(root);
-
         applyIntent(getIntent());
     }
 
@@ -299,12 +345,19 @@ public final class OceanViewportActivity extends AppCompatActivity {
         b.setText(label);
         b.setAllCaps(false);
         b.setTextSize(12f);
+        b.setTypeface(null, Typeface.BOLD);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setTextColor(0xFFF4F4F5);
-        b.setBackgroundColor(0xFF27272A);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(34));
-        lp.leftMargin = dp(6);
+        b.setPadding(dp(14), 0, dp(14), 0);
+        b.setTextColor(0xFFF1F5F7);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xFF182227);
+        bg.setCornerRadius(dp(12));
+        bg.setStroke(dp(1), 0xFF283840);
+        b.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(36));
+        lp.leftMargin = dp(4);
+        lp.rightMargin = dp(4);
         b.setLayoutParams(lp);
         return b;
     }

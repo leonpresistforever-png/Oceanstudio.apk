@@ -33,6 +33,8 @@ public final class ProviderRegistry {
     public static final String ID_XAI = "xai";
     public static final String ID_PERPLEXITY = "perplexity";
     public static final String ID_AZURE = "azure-openai";
+    public static final String ID_CLOUDFLARE = "cloudflare";
+    public static final String ID_GITHUB = "github";
     public static final String ID_LOCAL = "local";
     public static final String ID_CUSTOM = OceanByokManager.PROVIDER_CUSTOM;
 
@@ -308,7 +310,35 @@ public final class ProviderRegistry {
         ));
 
 
-        // 17. Custom Endpoint
+        // 16. Cloudflare (OAuth 2.0 PKCE + API Token for Workers / MCP Relay)
+        list.add(new ProviderDescriptor(
+                ID_CLOUDFLARE,
+                "Cloudflare",
+                "OAuth 2.0 PKCE · API token · Workers & MCP Relay",
+                "https://api.cloudflare.com/client/v4",
+                "workers-ai",
+                Arrays.asList(AuthStrategy.DIRECT_OAUTH, AuthStrategy.API_KEY),
+                "Cloudflare API Token or OAuth Client ID",
+                R.drawable.ic_ports,
+                false,
+                null
+        ));
+
+        // 17. GitHub (RFC 8628 Device Flow + Personal Access Token)
+        list.add(new ProviderDescriptor(
+                ID_GITHUB,
+                "GitHub",
+                "RFC 8628 Device Flow · Personal Access Token",
+                "https://api.github.com",
+                "github-api",
+                Arrays.asList(AuthStrategy.DIRECT_OAUTH, AuthStrategy.API_KEY),
+                "GitHub PAT (repo, read:user) or OAuth Client ID",
+                R.drawable.ic_github,
+                false,
+                null
+        ));
+
+        // 18. Custom Endpoint
         list.add(new ProviderDescriptor(
                 ID_CUSTOM,
                 "Custom Endpoint",

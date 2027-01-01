@@ -6,6 +6,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -14,30 +15,47 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
+import java.io.File;
+import studio.ocean.app.OceanPaths;
 import studio.ocean.app.library.OceanLibraryActivity;
+import studio.ocean.app.providers.ProvidersConnectActivity;
 import studio.ocean.app.render.OceanViewportActivity;
 
 /**
- * One-tap UI to expose Ocean Terminal, Asset Library, Flare VFX tools, and
- * live 2D/3D Viewport over an online Cloudflare HTTPS MCP URL for external AIs.
+ * Ocean Dark Studio control plane exposing Ocean Terminal, Asset Library,
+ * Ocean Flare VFX tools, and live 2D/3D Viewport over an online Cloudflare HTTPS MCP URL.
  */
 public final class OceanMcpHostActivity extends AppCompatActivity {
+    private static final int BG_CANVAS = 0xFF0B0F11;
+    private static final int BG_CARD = 0xFF131A1E;
+    private static final int BG_CONSOLE = 0xFF070A0C;
+    private static final int BG_ELEVATED = 0xFF182227;
+    private static final int STROKE_SUBTLE = 0xFF212E34;
+    private static final int ACCENT_MINT = 0xFF2ED4A7;
+    private static final int ACCENT_MINT_BG = 0xFF123029;
+    private static final int ACCENT_AMBER = 0xFFF5B942;
+    private static final int ACCENT_DANGER = 0xFFEF6B6B;
+    private static final int TEXT_PRIMARY = 0xFFF1F5F7;
+    private static final int TEXT_MUTED = 0xFF8C9AA2;
+    private static final int TEXT_ON_MINT = 0xFF052019;
+
     private final Handler ui = new Handler(Looper.getMainLooper());
     private OceanMcpHostService service;
     private boolean bound;
 
-    private TextView statusText, urlText, tokenText, logText, reqCountText;
+    private View statusDot;
+    private TextView statusText, urlText, tokenText, logText, reqCountText, cfBadge;
     private EditText relayUrlInput, namedTokenInput;
-    private RadioButton modeBatch, modeSession, modeSingle;
+    private LinearLayout cardBatch, cardSession, cardSingle;
+    private String selectedApproval = "batch-approved";
 
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -61,149 +79,225 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(0xFFF8F8F6);
+        getWindow().setStatusBarColor(BG_CANVAS);
+        getWindow().setNavigationBarColor(BG_CANVAS);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(14), dp(16), dp(28));
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackgroundColor(BG_CANVAS);
 
+        // Header bar
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        Button back = btn("Back", false);
+        header.setPadding(dp(16), dp(14), dp(16), dp(10));
+        Button back = chipBtn("←", false, 0);
+        LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(dp(40), dp(36));
+        backLp.rightMargin = dp(12);
+        back.setLayoutParams(backLp);
+        back.setPadding(0, 0, 0, 0);
+        back.setTextSize(16f);
         back.setOnClickListener(v -> finish());
         header.addView(back);
-        TextView title = new TextView(this);
-        title.setText("Remote MCP Server");
-        title.setTextSize(19f);
+
+        LinearLayout titleWrap = new LinearLayout(this);
+        titleWrap.setOrientation(LinearLayout.VERTICAL);
+        TextView title = label("Remote MCP Server", 20f, TEXT_PRIMARY);
         title.setTypeface(null, Typeface.BOLD);
-        title.setTextColor(0xFF181818);
-        title.setPadding(dp(12), 0, 0, 0);
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-        root.addView(header);
+        TextView sub = label("MCP 2025-03-26  ·  CLOUDFLARE HTTPS", 10f, TEXT_MUTED);
+        sub.setLetterSpacing(0.08f);
+        sub.setTypeface(Typeface.MONOSPACE);
+        titleWrap.addView(title);
+        titleWrap.addView(sub);
+        header.addView(titleWrap, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView desc = label("One-tap HTTPS MCP URL via Cloudflare Tunnel (cloudflared) exposing Ocean Terminal, batch execution, Ocean Flare 2D/3D baking, Asset Library, and live Viewport screenshots to Gemini, ChatGPT, or Claude.", 13f, 0xFF5F6368);
-        desc.setPadding(0, dp(10), 0, dp(12));
-        root.addView(desc);
+        boolean hasCf = new File(new OceanPaths(this).prefix(), "bin/cloudflared").isFile();
+        cfBadge = new TextView(this);
+        cfBadge.setText(hasCf ? "cloudflared ✓" : "relay ready");
+        cfBadge.setTextSize(10f);
+        cfBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        cfBadge.setTextColor(ACCENT_MINT);
+        cfBadge.setPadding(dp(10), dp(5), dp(10), dp(5));
+        cfBadge.setBackground(box(ACCENT_MINT_BG, 999, ACCENT_MINT));
+        header.addView(cfBadge);
+        outer.addView(header);
 
-        // Status Card
-        LinearLayout card = cardBox();
-        statusText = label("Stopped", 15f, 0xFF181818);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(4), dp(16), dp(28));
+
+        // Hero status card
+        LinearLayout hero = cardBox();
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusDot = new View(this);
+        statusDot.setBackground(box(0xFF64748B, 999, 0));
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(10), dp(10));
+        dotLp.rightMargin = dp(8);
+        statusRow.addView(statusDot, dotLp);
+        statusText = label("Stopped", 16f, TEXT_PRIMARY);
         statusText.setTypeface(null, Typeface.BOLD);
-        reqCountText = label("Requests: 0 · 16 MCP tools ready", 12f, 0xFF6F7175);
-        urlText = label("HTTPS URL: —", 13f, 0xFF181818);
+        statusRow.addView(statusText, new LinearLayout.LayoutParams(0, -2, 1f));
+        reqCountText = label("0 reqs · 16 tools", 11f, TEXT_MUTED);
+        reqCountText.setTypeface(Typeface.MONOSPACE);
+        statusRow.addView(reqCountText);
+        hero.addView(statusRow);
+        hero.addView(space(12));
+
+        // Endpoint monospace console box
+        LinearLayout epBox = new LinearLayout(this);
+        epBox.setOrientation(LinearLayout.VERTICAL);
+        epBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+        epBox.setBackground(box(BG_CONSOLE, 12, STROKE_SUBTLE));
+        urlText = label("HTTPS URL  —", 12f, ACCENT_MINT);
         urlText.setTypeface(Typeface.MONOSPACE);
-        tokenText = label("Bearer Token: —", 12f, 0xFF4B5563);
+        tokenText = label("Bearer     —", 11f, TEXT_MUTED);
         tokenText.setTypeface(Typeface.MONOSPACE);
-        card.addView(statusText);
-        card.addView(reqCountText);
-        card.addView(space(8));
-        card.addView(urlText);
-        card.addView(space(4));
-        card.addView(tokenText);
-        root.addView(card);
-        root.addView(space(10));
+        tokenText.setPadding(0, dp(4), 0, 0);
+        epBox.addView(urlText);
+        epBox.addView(tokenText);
+        hero.addView(epBox);
+        hero.addView(space(10));
 
-        // Approval Mode
-        LinearLayout modeCard = cardBox();
-        modeCard.addView(label("Approval Mode (Batch avoids per-command prompts)", 13f, 0xFF181818));
-        RadioGroup rg = new RadioGroup(this);
-        modeBatch = new RadioButton(this);
-        modeBatch.setText("Batch Approved (one approval for multi-command runs)");
-        modeBatch.setChecked(true);
-        modeSession = new RadioButton(this);
-        modeSession.setText("Full Session Approved");
-        modeSingle = new RadioButton(this);
-        modeSingle.setText("Per-Command Only (blocks batch exec)");
-        rg.addView(modeBatch);
-        rg.addView(modeSession);
-        rg.addView(modeSingle);
-        modeCard.addView(rg);
-        root.addView(modeCard);
-        root.addView(space(10));
-
-        // Cloudflare Worker MCP Relay (Recommended)
-        LinearLayout cfCard = cardBox();
-        cfCard.addView(label("Cloudflare MCP Relay Worker URL", 13f, 0xFF181818));
-        cfCard.addView(label("Deploy cloudflare-mcp-relay/ to your Cloudflare account and paste its https://...workers.dev URL for instant zero-NAT HTTPS MCP. Leave blank to use local cloudflared Quick Tunnel.", 11f, 0xFF6F7175));
-        relayUrlInput = new EditText(this);
-        relayUrlInput.setHint("https://ocean-mcp-relay.<account>.workers.dev");
-        relayUrlInput.setSingleLine(true);
-        relayUrlInput.setTextSize(13f);
-        String savedRelay = getSharedPreferences("ocean_mcp_host", MODE_PRIVATE).getString("relay_url", "");
-        relayUrlInput.setText(savedRelay);
-        cfCard.addView(relayUrlInput);
-        cfCard.addView(space(6));
-        cfCard.addView(label("Or cloudflared Named Tunnel Token (Optional)", 12f, 0xFF4B5563));
-        namedTokenInput = new EditText(this);
-        namedTokenInput.setHint("Leave blank for Relay or *.trycloudflare.com Quick Tunnel");
-        namedTokenInput.setSingleLine(true);
-        namedTokenInput.setTextSize(12f);
-        cfCard.addView(namedTokenInput);
-        root.addView(cfCard);
+        // Copy chips
+        LinearLayout copyRow = new LinearLayout(this);
+        Button copyUrl = chipBtn("Copy URL", false, 0);
+        copyUrl.setOnClickListener(v -> copy("Ocean MCP URL", activeUrl()));
+        Button copyTok = chipBtn("Copy Token", false, 0);
+        copyTok.setOnClickListener(v -> copy("Ocean MCP Token", service == null ? "" : service.getBearerToken()));
+        Button copyCfg = chipBtn("Copy JSON", false, ACCENT_MINT);
+        copyCfg.setOnClickListener(v -> copy("Ocean MCP Config", service == null ? "{}" : service.buildClientConfigJson()));
+        LinearLayout.LayoutParams third = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        third.rightMargin = dp(6);
+        copyRow.addView(copyUrl, third);
+        copyRow.addView(copyTok, third);
+        copyRow.addView(copyCfg, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        hero.addView(copyRow);
+        root.addView(hero);
         root.addView(space(12));
 
-        // Primary actions
-        Button startHttps = btn("One-Tap Activate MCP Server (Cloudflare)", true);
+        // Primary CTA + Local / Stop
+        Button startHttps = primaryBtn("One-Tap Activate MCP Server (Cloudflare)");
         startHttps.setOnClickListener(v -> startServer(true));
-        root.addView(startHttps, new LinearLayout.LayoutParams(-1, dp(46)));
+        root.addView(startHttps, new LinearLayout.LayoutParams(-1, dp(50)));
         root.addView(space(8));
 
-        LinearLayout row = new LinearLayout(this);
-        Button startLocal = btn("Local Only", false);
+        LinearLayout secRow = new LinearLayout(this);
+        Button startLocal = chipBtn("Local Only (127.0.0.1)", false, 0);
         startLocal.setOnClickListener(v -> startServer(false));
-        Button stopBtn = btn("Stop & Revoke", false);
+        Button stopBtn = chipBtn("Stop & Revoke", false, ACCENT_DANGER);
         stopBtn.setOnClickListener(v -> {
             if (service != null) service.stopHost();
             updateUi();
         });
         LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(42), 1f);
-        half.rightMargin = dp(6);
-        row.addView(startLocal, half);
-        row.addView(stopBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
-        root.addView(row);
-        root.addView(space(10));
+        half.rightMargin = dp(8);
+        secRow.addView(startLocal, half);
+        secRow.addView(stopBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        root.addView(secRow);
+        root.addView(space(16));
 
-        // Copy buttons
-        LinearLayout copyRow = new LinearLayout(this);
-        Button copyUrl = btn("Copy URL", false);
-        copyUrl.setOnClickListener(v -> copy("Ocean MCP URL", activeUrl()));
-        Button copyTok = btn("Copy Token", false);
-        copyTok.setOnClickListener(v -> copy("Ocean MCP Token", service == null ? "" : service.getBearerToken()));
-        Button copyCfg = btn("Copy JSON", false);
-        copyCfg.setOnClickListener(v -> copy("Ocean MCP Config", service == null ? "{}" : service.buildClientConfigJson()));
-        LinearLayout.LayoutParams third = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        third.rightMargin = dp(6);
-        copyRow.addView(copyUrl, third);
-        copyRow.addView(copyTok, third);
-        copyRow.addView(copyCfg, new LinearLayout.LayoutParams(0, dp(38), 1f));
-        root.addView(copyRow);
-        root.addView(space(10));
+        // Approval Mode cards
+        root.addView(sectionLabel("APPROVAL MODE  ·  BATCH PREVENTS PROMPT SPAM"));
+        root.addView(space(6));
+        cardBatch = approvalCard("batch-approved", "Batch Approved", "RECOMMENDED", "One approval covers multi-command AI batches.");
+        cardSession = approvalCard("full-session", "Full Session", "TRUSTED", "Auto-approves all commands until stopped.");
+        cardSingle = approvalCard("per-command", "Per-Command Only", "STRICT", "Blocks batch exec; prompts on single actions.");
+        root.addView(cardBatch);
+        root.addView(space(8));
+        root.addView(cardSession);
+        root.addView(space(8));
+        root.addView(cardSingle);
+        refreshApprovalCards();
+        root.addView(space(16));
 
-        // Shortcuts to Library & Viewport
+        // Cloudflare Relay settings
+        root.addView(sectionLabel("CLOUDFLARE ENDPOINT CONFIGURATION"));
+        root.addView(space(6));
+        LinearLayout cfCard = cardBox();
+        cfCard.addView(label("Cloudflare Worker Relay URL (Durable Object)", 13f, TEXT_PRIMARY));
+        cfCard.addView(label("Paste your deployed cloudflare-mcp-relay/ URL for zero-NAT HTTPS MCP. Leave blank to auto-use local cloudflared Quick Tunnel.", 11f, TEXT_MUTED));
+        cfCard.addView(space(8));
+        relayUrlInput = darkInput("https://ocean-mcp-relay.<account>.workers.dev");
+        String savedRelay = getSharedPreferences("ocean_mcp_host", MODE_PRIVATE).getString("relay_url", "");
+        relayUrlInput.setText(savedRelay);
+        cfCard.addView(relayUrlInput);
+        cfCard.addView(space(10));
+        cfCard.addView(label("cloudflared Named Tunnel Token (Optional)", 12f, TEXT_MUTED));
+        cfCard.addView(space(6));
+        namedTokenInput = darkInput("Leave blank for Relay or *.trycloudflare.com");
+        cfCard.addView(namedTokenInput);
+        root.addView(cfCard);
+        root.addView(space(14));
+
+        // Quick studio jumps
         LinearLayout jumpRow = new LinearLayout(this);
-        Button openLib = btn("Open Asset Library", false);
+        Button openLib = chipBtn("Library", false, 0);
         openLib.setOnClickListener(v -> startActivity(new Intent(this, OceanLibraryActivity.class)));
-        Button openVp = btn("Open Viewport", false);
+        Button openVp = chipBtn("Viewport", false, 0);
         openVp.setOnClickListener(v -> startActivity(new Intent(this, OceanViewportActivity.class)));
-        jumpRow.addView(openLib, half);
-        jumpRow.addView(openVp, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        Button openAuth = chipBtn("Auth Hub", false, 0);
+        openAuth.setOnClickListener(v -> startActivity(new Intent(this, ProvidersConnectActivity.class)));
+        jumpRow.addView(openLib, third);
+        jumpRow.addView(openVp, third);
+        jumpRow.addView(openAuth, new LinearLayout.LayoutParams(0, dp(38), 1f));
         root.addView(jumpRow);
-        root.addView(space(12));
+        root.addView(space(16));
 
-        // Activity log
-        LinearLayout logCard = cardBox();
-        logCard.addView(label("Live MCP Activity", 13f, 0xFF181818));
-        logText = label("Waiting to start…", 11f, 0xFF4B5563);
+        // Live console
+        root.addView(sectionLabel("LIVE MCP ACTIVITY CONSOLE"));
+        root.addView(space(6));
+        LinearLayout logCard = new LinearLayout(this);
+        logCard.setOrientation(LinearLayout.VERTICAL);
+        logCard.setPadding(dp(12), dp(12), dp(12), dp(12));
+        logCard.setBackground(box(BG_CONSOLE, 14, STROKE_SUBTLE));
+        logText = label("$ waiting for server activation…", 11f, 0xFF9CD4C4);
         logText.setTypeface(Typeface.MONOSPACE);
+        logText.setLineSpacing(dp(2), 1.0f);
         logCard.addView(logText);
         root.addView(logCard);
 
         scroll.addView(root);
-        setContentView(scroll);
+        outer.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        setContentView(outer);
 
         Intent svc = new Intent(this, OceanMcpHostService.class);
         bindService(svc, conn, Context.BIND_AUTO_CREATE);
+    }
+
+    private LinearLayout approvalCard(String mode, String title, String badgeText, String subtitle) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = label(title, 14f, TEXT_PRIMARY);
+        t.setTypeface(null, Typeface.BOLD);
+        top.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView b = label(badgeText, 9f, ACCENT_MINT);
+        b.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        b.setPadding(dp(7), dp(3), dp(7), dp(3));
+        b.setBackground(box(ACCENT_MINT_BG, 999, 0));
+        top.addView(b);
+        card.addView(top);
+        TextView sub = label(subtitle, 11f, TEXT_MUTED);
+        sub.setPadding(0, dp(3), 0, 0);
+        card.addView(sub);
+        card.setOnClickListener(v -> {
+            selectedApproval = mode;
+            if (service != null) service.setApprovalMode(mode);
+            refreshApprovalCards();
+        });
+        return card;
+    }
+
+    private void refreshApprovalCards() {
+        cardBatch.setBackground(box("batch-approved".equals(selectedApproval) ? ACCENT_MINT_BG : BG_CARD, 14,
+                "batch-approved".equals(selectedApproval) ? ACCENT_MINT : STROKE_SUBTLE));
+        cardSession.setBackground(box("full-session".equals(selectedApproval) ? ACCENT_MINT_BG : BG_CARD, 14,
+                "full-session".equals(selectedApproval) ? ACCENT_MINT : STROKE_SUBTLE));
+        cardSingle.setBackground(box("per-command".equals(selectedApproval) ? ACCENT_MINT_BG : BG_CARD, 14,
+                "per-command".equals(selectedApproval) ? ACCENT_MINT : STROKE_SUBTLE));
     }
 
     @Override protected void onResume() { super.onResume(); ui.post(refresh); }
@@ -214,19 +308,13 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         super.onDestroy();
     }
 
-    private String selectedMode() {
-        if (modeSingle.isChecked()) return "per-command";
-        if (modeSession.isChecked()) return "full-session";
-        return "batch-approved";
-    }
-
     private void startServer(boolean withTunnel) {
         String relayUrl = withTunnel ? relayUrlInput.getText().toString().trim() : "";
         if (withTunnel) {
             getSharedPreferences("ocean_mcp_host", MODE_PRIVATE).edit().putString("relay_url", relayUrl).apply();
         }
         String namedToken = namedTokenInput.getText().toString();
-        String mode = selectedMode();
+        String mode = selectedApproval;
         Intent svc = new Intent(this, OceanMcpHostService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc);
         else startService(svc);
@@ -250,20 +338,24 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
 
     private void updateUi() {
         if (service == null || !service.isRunning()) {
+            statusDot.setBackground(box(0xFF64748B, 999, 0));
             statusText.setText("Stopped");
-            urlText.setText("HTTPS URL: —");
-            tokenText.setText("Bearer Token: —");
-            reqCountText.setText("Requests: 0 · 16 MCP tools ready");
+            urlText.setText("HTTPS URL  —");
+            tokenText.setText("Bearer     —");
+            reqCountText.setText("0 reqs · 16 tools");
             return;
         }
-        statusText.setText(service.getTunnelStatus());
-        reqCountText.setText("Requests: " + service.getRequestCount() + " · Mode: " + service.getApprovalMode() + " · 16 tools");
-        urlText.setText("MCP URL: " + activeUrl());
+        String st = service.getTunnelStatus();
+        boolean isLive = st.toLowerCase().contains("live") || st.toLowerCase().contains("connected") || !service.getPublicUrl().isEmpty();
+        statusDot.setBackground(box(isLive ? ACCENT_MINT : ACCENT_AMBER, 999, 0));
+        statusText.setText(st);
+        reqCountText.setText(service.getRequestCount() + " reqs · 16 tools");
+        urlText.setText("MCP URL    " + activeUrl());
         String tok = service.getBearerToken();
-        tokenText.setText("Bearer: " + (tok.length() > 10 ? tok.substring(0, 6) + "…" + tok.substring(tok.length() - 4) : tok));
+        tokenText.setText("Bearer     " + (tok.length() > 10 ? tok.substring(0, 6) + "…" + tok.substring(tok.length() - 4) : tok));
         StringBuilder sb = new StringBuilder();
         for (String line : service.getRecentLogs()) sb.append(line).append('\n');
-        logText.setText(sb.length() == 0 ? "Listening…" : sb.toString().trim());
+        logText.setText(sb.length() == 0 ? "$ listening for MCP JSON-RPC requests…" : sb.toString().trim());
     }
 
     private void copy(String label, String value) {
@@ -276,31 +368,60 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         Toast.makeText(this, label + " copied", Toast.LENGTH_SHORT).show();
     }
 
+    private EditText darkInput(String hint) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setHintTextColor(0xFF56656E);
+        e.setTextColor(TEXT_PRIMARY);
+        e.setSingleLine(true);
+        e.setTextSize(12f);
+        e.setTypeface(Typeface.MONOSPACE);
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        e.setBackground(box(BG_CONSOLE, 10, STROKE_SUBTLE));
+        return e;
+    }
+
     private LinearLayout cardBox() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
-        l.setPadding(dp(14), dp(12), dp(14), dp(12));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFFFFFFFF);
-        bg.setCornerRadius(dp(14));
-        bg.setStroke(dp(1), 0xFFE5E5E0);
-        l.setBackground(bg);
+        l.setPadding(dp(14), dp(14), dp(14), dp(14));
+        l.setBackground(box(BG_CARD, 16, STROKE_SUBTLE));
         return l;
     }
 
-    private Button btn(String text, boolean primary) {
+    private Button primaryBtn(String text) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(13f);
+        b.setTextSize(14f);
+        b.setTypeface(null, Typeface.BOLD);
+        b.setBackground(box(ACCENT_MINT, 14, 0));
+        b.setTextColor(TEXT_ON_MINT);
+        return b;
+    }
+
+    private Button chipBtn(String text, boolean active, int textTint) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(12f);
+        b.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(18));
-        bg.setColor(primary ? 0xFF181818 : 0xFFEEEEEA);
-        b.setBackground(bg);
-        b.setTextColor(primary ? 0xFFFFFFFF : 0xFF181818);
+        b.setPadding(dp(10), 0, dp(10), 0);
+        b.setBackground(box(active ? ACCENT_MINT_BG : BG_ELEVATED, 12, active ? ACCENT_MINT : STROKE_SUBTLE));
+        b.setTextColor(active ? ACCENT_MINT : (textTint != 0 ? textTint : TEXT_PRIMARY));
         return b;
+    }
+
+    private TextView sectionLabel(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(10f);
+        t.setLetterSpacing(0.10f);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(TEXT_MUTED);
+        return t;
     }
 
     private TextView label(String text, float sizeSp, int color) {
@@ -309,6 +430,14 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         t.setTextSize(sizeSp);
         t.setTextColor(color);
         return t;
+    }
+
+    private GradientDrawable box(int fill, int radiusDp, int strokeColor) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) g.setStroke(dp(1), strokeColor);
+        return g;
     }
 
     private LinearLayout space(int hDp) {

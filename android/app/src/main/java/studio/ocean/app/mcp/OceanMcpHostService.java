@@ -709,8 +709,11 @@ public final class OceanMcpHostService extends Service {
         if (dir.isDirectory()) pb.directory(dir);
         pb.environment().put("PREFIX", paths.prefix().getAbsolutePath());
         pb.environment().put("HOME", paths.home().getAbsolutePath());
-        pb.environment().put("PATH", paths.prefix().getAbsolutePath() + "/bin:/system/bin");
+        pb.environment().put("PATH", paths.home().getAbsolutePath() + "/.local/bin:" + paths.prefix().getAbsolutePath() + "/bin:/system/bin");
         pb.environment().put("TMPDIR", paths.temp().getAbsolutePath());
+        pb.environment().put("TMP", paths.temp().getAbsolutePath());
+        pb.environment().put("TEMP", paths.temp().getAbsolutePath());
+        pb.environment().put("LD_LIBRARY_PATH", paths.home().getAbsolutePath() + "/.local/lib");
 
         long started = System.currentTimeMillis();
         Process proc = pb.start();
@@ -764,8 +767,11 @@ public final class OceanMcpHostService extends Service {
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.environment().put("PREFIX", paths.prefix().getAbsolutePath());
         pb.environment().put("HOME", paths.home().getAbsolutePath());
-        pb.environment().put("PATH", paths.prefix().getAbsolutePath() + "/bin:/system/bin");
+        pb.environment().put("PATH", paths.home().getAbsolutePath() + "/.local/bin:" + paths.prefix().getAbsolutePath() + "/bin:/system/bin");
         pb.environment().put("TMPDIR", paths.temp().getAbsolutePath());
+        pb.environment().put("TMP", paths.temp().getAbsolutePath());
+        pb.environment().put("TEMP", paths.temp().getAbsolutePath());
+        pb.environment().put("LD_LIBRARY_PATH", paths.home().getAbsolutePath() + "/.local/lib");
         Process proc = pb.start();
         ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
         ByteArrayOutputStream errBuf = new ByteArrayOutputStream();

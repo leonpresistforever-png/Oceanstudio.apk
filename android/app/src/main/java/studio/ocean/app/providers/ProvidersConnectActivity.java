@@ -1035,6 +1035,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                             System.currentTimeMillis()
                     );
                     connectionStore.save(conn);
+                    new studio.ocean.app.providers.auth.OceanAuthJsonStore(this).sync();
 
                     // Sync to BYOK manager for backward compatibility
                     try {
@@ -1232,6 +1233,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                         return;
                     }
                     connectionStore.delete(conn.id);
+                    new studio.ocean.app.providers.auth.OceanAuthJsonStore(this).sync();
                     if (conn.credentialRef != null) {
                         credentialVault.delete(conn.credentialRef);
                     }

@@ -206,6 +206,12 @@ public final class PluginCenterActivity extends AppCompatActivity {
         addBuiltin(ids,new Item("python","Python","Run Python and pip workflows in the Ocean runtime.",exists("usr/bin/python")||exists("usr/bin/python3"),R.drawable.ic_terminal_tools,false));
         addBuiltin(ids,new Item("git","Git","Read and operate local Git repositories with the installed Git CLI.",exists("usr/bin/git"),R.drawable.ic_github,false));
         addBuiltin(ids,new Item("browser","Browser Tools","Use curl and local browser helpers for web/runtime workflows.",exists("usr/bin/curl"),R.drawable.ic_browser,false));
+        addBuiltin(ids,new Item("cloudflare_mcp","Cloudflare MCP Relay","Expose Ocean Terminal, Flare VFX, Library & Viewport over online HTTPS MCP.",true,R.drawable.ic_ports,false));
+        addBuiltin(ids,new Item("auth_json","Provider Auth Hub (auth.json)","OAuth 2.0 PKCE, Device Flow & Keystore-backed auth.json connector ledger.",true,R.drawable.ic_lock_secure,false));
+        addBuiltin(ids,new Item("library","Asset Library","Persist & inspect PNG/JPG/WebP textures, 3D OBJ/GLB meshes & Luau VFX.",true,R.drawable.ic_files,false));
+        addBuiltin(ids,new Item("viewport","Ocean Viewport (2D/3D)","Zero-WebView native GLES 2.0 mesh, alpha texture & 4x4 flipbook viewer.",true,R.drawable.ic_preview,false));
+        addBuiltin(ids,new Item("flare_vfx","Ocean Flare VFX","Bake procedural 2D VFX flipbooks, alpha cutouts, 3D meshes & Luau scripts.",exists("usr/bin/python3")||exists("usr/bin/python"),R.drawable.ic_spark,false));
+        addBuiltin(ids,new Item("storage_access","Storage Setup (/sdcard)","Manage All Files Access so Ocean Terminal writes cleanly to /sdcard/Download.",true,R.drawable.ic_tools,false));
 
         try{
             JSONObject result=OceanPluginRuntime.list(this);
@@ -222,6 +228,16 @@ public final class PluginCenterActivity extends AppCompatActivity {
                 items.add(new Item(id,name,description,available,R.drawable.ic_tools,true));
             }
         }catch(Exception ignored){}
+    }
+
+    private android.content.Intent launchIntentFor(String id) {
+        if ("cloudflare_mcp".equals(id)) return new android.content.Intent(this, studio.ocean.app.mcp.OceanMcpHostActivity.class);
+        if ("auth_json".equals(id)) return new android.content.Intent(this, studio.ocean.app.providers.ProvidersConnectActivity.class);
+        if ("library".equals(id)) return new android.content.Intent(this, studio.ocean.app.library.OceanLibraryActivity.class);
+        if ("viewport".equals(id)) return new android.content.Intent(this, studio.ocean.app.render.OceanViewportActivity.class);
+        if ("storage_access".equals(id)) return new android.content.Intent(this, studio.ocean.app.device.DeviceAccessActivity.class);
+        if ("terminal".equals(id)) return new android.content.Intent(this, studio.ocean.app.terminal.OceanTerminalActivity.class);
+        return null;
     }
 
     private void addBuiltin(HashSet<String> ids,Item item){
@@ -450,6 +466,24 @@ public final class PluginCenterActivity extends AppCompatActivity {
         addInfo(info,"Permission boundary",permissionText(item));
         addInfo(info,"You're in control","Disconnecting blocks future agent use without uninstalling packages or deleting your files.");
 
+        TextView openNow = launchIntentFor(item.id) != null ? new TextView(this) : null;
+        if (openNow != null) {
+            openNow.setGravity(Gravity.CENTER);
+            openNow.setTextSize(15);
+            openNow.setTypeface(null, Typeface.BOLD);
+            openNow.setTextColor(INK);
+            openNow.setText("Open " + item.name);
+            openNow.setBackground(roundRect(SURFACE_MUTED, 999, BORDER));
+            LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(-1, dp(50));
+            op.topMargin = dp(18);
+            sheet.addView(openNow, op);
+            openNow.setOnClickListener(v -> {
+                android.content.Intent go = launchIntentFor(item.id);
+                dialog.dismiss();
+                if (go != null) startActivity(go);
+            });
+        }
+
         TextView primary=new TextView(this);
         primary.setGravity(Gravity.CENTER);
         primary.setTextSize(16);
@@ -460,7 +494,7 @@ public final class PluginCenterActivity extends AppCompatActivity {
         primary.setAlpha(item.available?1f:0.42f);
         primary.setBackground(roundRect(0xff111111,999,0x00000000));
         LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(-1,dp(58));
-        pp.topMargin=dp(24);
+        pp.topMargin=dp(openNow != null ? 10 : 24);
         sheet.addView(primary,pp);
 
         primary.setOnClickListener(v->{

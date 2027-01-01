@@ -70,6 +70,8 @@ public final class AuthOrchestrator {
         adapters.put(ProviderRegistry.ID_OPENAI, new OpenAiDirectAuthAdapter(context));
         adapters.put(ProviderRegistry.ID_ANTHROPIC, new AnthropicDirectAuthAdapter(context));
         adapters.put(ProviderRegistry.ID_KIMI, new KimiDirectAuthAdapter(context));
+        adapters.put(ProviderRegistry.ID_CLOUDFLARE, new CloudflareDirectAuthAdapter(context));
+        adapters.put(ProviderRegistry.ID_GITHUB, new GitHubDirectAuthAdapter(context));
     }
 
     public static String generateCodeVerifier() {
@@ -317,6 +319,7 @@ public final class AuthOrchestrator {
                 );
 
                 connectionStore.save(connection);
+                new OceanAuthJsonStore(context).sync();
                 sessionManager.updatePhase(finalTx.id, AuthTransaction.PHASE_COMPLETED);
                 callback.onSuccess(connection);
 

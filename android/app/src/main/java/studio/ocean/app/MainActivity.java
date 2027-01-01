@@ -83,6 +83,7 @@ public class MainActivity extends AppCompatActivity {
             {"/mcp-server", "Start Remote HTTPS MCP Server"},
             {"/library", "Open Asset Library"},
             {"/viewport", "Open 2D / 3D Viewport"},
+            {"/storage", "Grant /sdcard/Download access"},
             {"/function", "Create an HTTP function"},
             {"/forge", "Open Ocean Forge workspace"},
             {"/screen", "Ask the agent to inspect this screen"},
@@ -871,6 +872,7 @@ public class MainActivity extends AppCompatActivity {
             case "/mcp-server": startActivity(new Intent(this, studio.ocean.app.mcp.OceanMcpHostActivity.class)); return true;
             case "/library": startActivity(new Intent(this, studio.ocean.app.library.OceanLibraryActivity.class)); return true;
             case "/viewport": startActivity(new Intent(this, studio.ocean.app.render.OceanViewportActivity.class)); return true;
+            case "/storage": startActivity(new Intent(this, studio.ocean.app.device.DeviceAccessActivity.class)); return true;
             case "/function": openAgentControls("functions"); return true;
             case "/forge": startActivity(new Intent(this, OceanForgeActivity.class)); return true;
             case "/plugins": startActivity(new Intent(this, PluginCenterActivity.class)); return true;

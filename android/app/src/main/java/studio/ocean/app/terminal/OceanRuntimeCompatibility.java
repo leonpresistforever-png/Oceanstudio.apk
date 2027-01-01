@@ -22,6 +22,7 @@ final class OceanRuntimeCompatibility {
         File overlay = new File(paths.home(), ".local/bin");
         if (!overlay.isDirectory() && !overlay.mkdirs()) return;
         installBundledMediaTools(context, overlay, paths.home());
+        ensureProfileAndStorageHelpers(paths);
         OceanShebangRepair.ensurePrefixScripts(paths.prefix());
         if (!new File(paths.prefix(), "bin/node").isFile()) return;
         for (String[] entry : new String[][]{{"npm", "npm-cli.js"}, {"npx", "npx-cli.js"}}) {
@@ -129,6 +130,71 @@ final class OceanRuntimeCompatibility {
             byte[] head = new byte[(int) Math.min(256, file.length())];
             int count = input.read(head);
             return count > 0 && new String(head, 0, count, StandardCharsets.UTF_8).contains(MARKER.trim());
+        }
+    }
+
+    private static void ensureProfileAndStorageHelpers(OceanPaths paths) {
+        try {
+            File tmp = paths.temp();
+            if (!tmp.isDirectory()) tmp.mkdirs();
+            try { android.system.Os.chmod(tmp.getAbsolutePath(), 01777); } catch (Throwable ignored) {}
+
+            File profileDir = new File(paths.prefix(), "etc/profile.d");
+            if (!profileDir.isDirectory()) profileDir.mkdirs();
+            String envScript = "# OceanStudio managed environment\n"
+                    + "export PREFIX=\"" + paths.prefix().getAbsolutePath() + "\"\n"
+                    + "export TMPDIR=\"" + tmp.getAbsolutePath() + "\"\n"
+                    + "export TMP=\"$TMPDIR\"\n"
+                    + "export TEMP=\"$TMPDIR\"\n"
+                    + "case \":$PATH:\" in *\":$HOME/.local/bin:\"*) ;; *) export PATH=\"$HOME/.local/bin:$PATH\" ;; esac\n";
+            writeManagedFile(new File(profileDir, "00-ocean-env.sh"), envScript, false);
+
+            File bash = new File(paths.prefix(), "bin/bash");
+            String shebang = bash.isFile() ? "#!" + bash.getAbsolutePath() : "#!/system/bin/sh";
+            String storageScript = shebang + "\n"
+                    + "# OceanStudio managed storage setup\n"
+                    + "set -eu\n"
+                    + "STORE_DIR=\"${HOME:-" + paths.home().getAbsolutePath() + "}/storage\"\n"
+                    + "if [ -w /sdcard/Download ]; then\n"
+                    + "  mkdir -p \"$STORE_DIR\"\n"
+                    + "  ln -sfn /sdcard \"$STORE_DIR/shared\"\n"
+                    + "  ln -sfn /sdcard/Download \"$STORE_DIR/downloads\"\n"
+                    + "  ln -sfn /sdcard/Documents \"$STORE_DIR/documents\"\n"
+                    + "  ln -sfn /sdcard/Pictures \"$STORE_DIR/pictures\"\n"
+                    + "  ln -sfn /sdcard/DCIM \"$STORE_DIR/dcim\"\n"
+                    + "  ln -sfn /sdcard/Movies \"$STORE_DIR/movies\"\n"
+                    + "  ln -sfn /sdcard/Music \"$STORE_DIR/music\"\n"
+                    + "  echo \"Ocean storage ready: ~/storage/downloads -> /sdcard/Download\"\n"
+                    + "else\n"
+                    + "  echo \"All files access is required for /sdcard/Download write access.\"\n"
+                    + "  echo \"Opening Android permission settings (or run /storage in Ocean chat)...\"\n"
+                    + "  am start -a android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION -d \"package:studio.ocean.app\" >/dev/null 2>&1 || true\n"
+                    + "fi\n";
+            File binDir = new File(paths.prefix(), "bin");
+            if (binDir.isDirectory()) {
+                writeManagedFile(new File(binDir, "ocean-setup-storage"), storageScript, true);
+            }
+        } catch (Throwable error) {
+            android.util.Log.w("OceanRuntime", "Could not install profile/storage helpers", error);
+        }
+    }
+
+    private static void writeManagedFile(File target, String content, boolean executable) throws IOException {
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        if (target.isFile() && target.length() == bytes.length) {
+            byte[] existing = Files.readAllBytes(target.toPath());
+            if (java.util.Arrays.equals(existing, bytes)) return;
+        }
+        File temp = File.createTempFile("ocean-cfg-", ".tmp", target.getParentFile());
+        try {
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                out.write(bytes);
+                out.getFD().sync();
+            }
+            if (executable) temp.setExecutable(true, false);
+            if (!temp.renameTo(target)) throw new IOException("Could not write " + target);
+        } finally {
+            if (temp.exists()) temp.delete();
         }
     }
 }
