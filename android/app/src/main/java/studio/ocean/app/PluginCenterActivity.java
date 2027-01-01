@@ -497,6 +497,30 @@ public final class PluginCenterActivity extends AppCompatActivity {
         pp.topMargin=dp(openNow != null ? 10 : 24);
         sheet.addView(primary,pp);
 
+        TextView fallbackCookie = new TextView(this);
+        fallbackCookie.setGravity(Gravity.CENTER);
+        fallbackCookie.setTextSize(13);
+        fallbackCookie.setTypeface(null, Typeface.BOLD);
+        fallbackCookie.setTextColor(0xFFDC2626);
+        fallbackCookie.setText("Fallback: Login & Paste Cookie (Encrypted)");
+        fallbackCookie.setBackground(roundRect(0xFFFEF2F2, 999, 0xFFFCA5A5));
+        LinearLayout.LayoutParams fcp = new LinearLayout.LayoutParams(-1, dp(44));
+        fcp.topMargin = dp(10);
+        sheet.addView(fallbackCookie, fcp);
+        fallbackCookie.setOnClickListener(v -> {
+            dialog.dismiss();
+            studio.ocean.app.providers.auth.SessionCookieFallback.showDialog(
+                    this,
+                    item.id,
+                    item.name,
+                    null,
+                    null,
+                    () -> {
+                        prefs.edit().putBoolean("connected_" + item.id, true).apply();
+                        render(search == null ? "" : search.getText().toString());
+                    });
+        });
+
         primary.setOnClickListener(v->{
             if(!item.available)return;
             prefs.edit().putBoolean("connected_"+item.id,!on).apply();

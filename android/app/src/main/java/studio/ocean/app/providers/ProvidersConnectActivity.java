@@ -1100,9 +1100,17 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 runOnUiThread(() -> {
                     OceanModal.create(ProvidersConnectActivity.this)
                             .setTitle(desc.title + " · Direct Connect")
-                            .setExplanation("Direct connect could not be completed.")
+                            .setExplanation("Direct connect could not be completed. You can retry with official OAuth/API key, or use the encrypted manual login-cookie fallback.")
                             .setInlineError(error)
                             .setDetailsText(error)
+                            .setPositiveButton("Fallback: Login & Cookie", v ->
+                                    studio.ocean.app.providers.auth.SessionCookieFallback.showDialog(
+                                            ProvidersConnectActivity.this,
+                                            desc.id,
+                                            desc.title,
+                                            null,
+                                            null,
+                                            () -> renderProviders()))
                             .setNegativeButton("Dismiss", null)
                             .show();
                 });

@@ -64,6 +64,10 @@ public final class OceanAuthJsonStore {
             root.put("updatedAt", System.currentTimeMillis());
             root.put("storage", "android-keystore-aes256-gcm");
             root.put("plaintextSecretsStored", false);
+            root.put("privacyNotice",
+                    "Credentials and optional user-pasted session cookies are encrypted exclusively on this device "
+                    + "using your Android Keystore AES-256-GCM key. Ocean Studio does not own, upload, log, or steal "
+                    + "your cookies — they are only sent to the provider/plugin endpoint you explicitly authorize.");
             root.put("redirectEndpoints", new JSONArray()
                     .put("ocean://auth/callback")
                     .put("studio.ocean.app://oauth/callback")
@@ -80,10 +84,16 @@ public final class OceanAuthJsonStore {
                 item.put("providerId", c.providerId);
                 item.put("displayName", c.displayAccount == null || c.displayAccount.isEmpty() ? c.providerId : c.displayAccount);
                 item.put("strategy", c.strategy != null ? c.strategy.name() : "UNKNOWN");
+                item.put("authKind", c.credentialRef != null && c.credentialRef.startsWith("fallback_session_")
+                        ? "session_cookie_fallback" : (c.strategy != null ? c.strategy.name().toLowerCase(java.util.Locale.ROOT) : "unknown"));
                 item.put("status", c.status != null ? c.status.name() : "DISCONNECTED");
                 item.put("baseUrl", c.baseUrl == null ? "" : c.baseUrl);
                 item.put("defaultModel", c.selectedModel == null ? "" : c.selectedModel);
                 item.put("credentialRef", c.credentialRef == null ? "" : c.credentialRef);
+                String sealed = c.credentialRef != null ? vault.getEncryptedEnvelope(c.credentialRef) : null;
+                if (sealed != null) {
+                    item.put("encryptedCredential", sealed);
+                }
                 item.put("expiresAtEpochMs", c.expiresAtEpochMs != null ? c.expiresAtEpochMs : 0L);
                 item.put("verifiedAtEpochMs", c.lastValidatedAtEpochMs);
                 JSONArray scopes = new JSONArray();
@@ -101,7 +111,7 @@ public final class OceanAuthJsonStore {
     }
 
     /**
-     * Imports an external auth.json payload (e.g. OmniRouter / CLI / OpenAI / Cloudflare JSON).
+     * Imports an external auth.json payload (e.g. OmniRouter / CLI / OpenAI / Cloudflare / cookie fallback JSON).
      * Extracts secrets strictly into Android Keystore CredentialVault and never keeps plaintext on disk.
      */
     public int importAuthJson(@NonNull JSONObject incoming) {
@@ -119,7 +129,7 @@ public final class OceanAuthJsonStore {
                 String key = keys.next();
                 JSONObject entry = providersObj.optJSONObject(key);
                 if (entry == null) continue;
-                String token = firstNonEmpty(entry, "access_token", "accessToken", "api_key", "apiKey", "token");
+                String token = firstNonEmpty(entry, "access_token", "accessToken", "api_key", "apiKey", "token", "cookie", "session_cookie", "cookies");
                 String refresh = firstNonEmpty(entry, "refresh_token", "refreshToken");
                 if (token == null) continue;
                 ProviderDescriptor desc = ProviderRegistry.find(key);

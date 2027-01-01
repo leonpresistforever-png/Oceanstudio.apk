@@ -241,6 +241,14 @@ public final class CredentialVault {
         return exists(RECORD_PREFIX + providerId);
     }
 
+    /** Returns the already-encrypted v2_gcm ciphertext envelope for auth.json (never plaintext). */
+    @Nullable
+    public synchronized String getEncryptedEnvelope(@Nullable String ref) {
+        if (ref == null) return null;
+        String stored = prefs.getString(ref, null);
+        return (stored != null && stored.startsWith(VERSION_PREFIX)) ? stored : null;
+    }
+
     private String encrypt(String plainText) throws Exception {
         Cipher cipher = Cipher.getInstance(TRANSFORMATION);
         cipher.init(Cipher.ENCRYPT_MODE, secretKey);
