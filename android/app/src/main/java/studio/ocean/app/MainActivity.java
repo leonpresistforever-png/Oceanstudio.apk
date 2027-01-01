@@ -80,6 +80,9 @@ public class MainActivity extends AppCompatActivity {
             {"/settings", "Open raw agent configuration drawer"},
             {"/skills", "Open skills in agent drawer"},
             {"/mcp", "Open MCP hub"},
+            {"/mcp-server", "Start Remote HTTPS MCP Server"},
+            {"/library", "Open Asset Library"},
+            {"/viewport", "Open 2D / 3D Viewport"},
             {"/function", "Create an HTTP function"},
             {"/forge", "Open Ocean Forge workspace"},
             {"/screen", "Ask the agent to inspect this screen"},
@@ -381,6 +384,8 @@ public class MainActivity extends AppCompatActivity {
         safeClick(R.id.nav_terminal, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.terminal.OceanTerminalActivity.class)); });
         safeClick(R.id.nav_x11, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.render.OceanX11Activity.class)); });
         safeClick(R.id.nav_playground, v -> { closeDrawer(); startActivity(new Intent(this, PlaygroundActivity.class)); });
+        safeClick(R.id.nav_library, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.library.OceanLibraryActivity.class)); });
+        safeClick(R.id.nav_viewport, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.render.OceanViewportActivity.class)); });
         safeClick(R.id.nav_runtime_ports, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.runtime.RuntimePortsActivity.class)); });
         safeClick(R.id.nav_browser, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.browser.BrowserActivity.class)); });
         safeClick(R.id.nav_private_browser, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.browser.secure.SecureBrowserActivity.class)); });
@@ -391,6 +396,7 @@ public class MainActivity extends AppCompatActivity {
         safeClick(R.id.nav_providers, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.providers.ProvidersConnectActivity.class)); });
         safeClick(R.id.nav_local_models, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.models.local.LocalModelsActivity.class)); });
         safeClick(R.id.nav_plugins, v -> { closeDrawer(); startActivity(new Intent(this, PluginCenterActivity.class)); });
+        safeClick(R.id.nav_mcp_host, v -> { closeDrawer(); startActivity(new Intent(this, studio.ocean.app.mcp.OceanMcpHostActivity.class)); });
 
         LinearLayout toolsChildren = findViewById(R.id.tools_children);
         if (toolsChildren != null) {
@@ -862,6 +868,9 @@ public class MainActivity extends AppCompatActivity {
             case "/settings": openAgentControls("model"); return true;
             case "/skills": openAgentControls("skills"); return true;
             case "/mcp": startActivity(new Intent(this, PluginCenterActivity.class).putExtra("hub_section", "mcps")); return true;
+            case "/mcp-server": startActivity(new Intent(this, studio.ocean.app.mcp.OceanMcpHostActivity.class)); return true;
+            case "/library": startActivity(new Intent(this, studio.ocean.app.library.OceanLibraryActivity.class)); return true;
+            case "/viewport": startActivity(new Intent(this, studio.ocean.app.render.OceanViewportActivity.class)); return true;
             case "/function": openAgentControls("functions"); return true;
             case "/forge": startActivity(new Intent(this, OceanForgeActivity.class)); return true;
             case "/plugins": startActivity(new Intent(this, PluginCenterActivity.class)); return true;

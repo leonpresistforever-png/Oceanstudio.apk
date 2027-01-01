@@ -19,6 +19,9 @@
         <activity android:name=".terminal.OceanTerminalActivity" android:label="Ocean Terminal" android:theme="@style/OceanTerminalTheme" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".render.OceanX11Activity" android:label="X11 Renderer" android:exported="false" android:theme="@style/OceanX11Theme" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".render.Ocean3DActivity" android:label="Ocean 3D" android:exported="false" android:theme="@style/AppTheme" />
+        <activity android:name=".render.OceanViewportActivity" android:label="Ocean Viewport" android:exported="false" android:theme="@style/AppTheme" />
+        <activity android:name=".library.OceanLibraryActivity" android:label="Asset Library" android:exported="false" android:theme="@style/AppTheme" />
+        <activity android:name=".mcp.OceanMcpHostActivity" android:label="Remote MCP Server" android:exported="false" android:theme="@style/AppTheme" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".capture.OceanCaptureActivity" android:label="Ocean Capture" android:exported="false" android:theme="@style/AppTheme" />
         <service android:name=".capture.OceanScreenRecordService" android:exported="false" android:foregroundServiceType="mediaProjection" />
         <activity android:name=".device.DeviceAccessActivity" android:exported="false" />
@@ -79,6 +82,7 @@
         <service android:name=".terminal.OceanTerminalRuntimeService" android:exported="false" />
         <service android:name=".models.local.LocalInferenceService" android:exported="false" />
         <service android:name=".mcp.McpAuthorizationService" android:exported="false" />
+        <service android:name=".mcp.OceanMcpHostService" android:exported="false" />
 
         <activity
             android:name=".MainActivity"

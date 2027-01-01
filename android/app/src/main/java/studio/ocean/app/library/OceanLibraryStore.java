@@ -1,0 +1,255 @@
+package studio.ocean.app.library;
+
+import android.content.Context;
+import android.graphics.BitmapFactory;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import studio.ocean.app.OceanPaths;
+
+/**
+ * Persistent on-disk Ocean Asset Library shared between the Android app UI,
+ * Ocean Terminal CLI, Ocean Flare VFX tools, and the Ocean MCP Server.
+ * Stored under <filesDir>/home/library with index.json.
+ */
+public final class OceanLibraryStore {
+    private static final Object LOCK = new Object();
+    private final File root;
+    private final File indexFile;
+
+    public OceanLibraryStore(Context context) {
+        this(new File(new OceanPaths(context).home(), "library"));
+    }
+
+    public OceanLibraryStore(File root) {
+        this.root = root;
+        this.indexFile = new File(root, "index.json");
+    }
+
+    public File root() {
+        if (!root.isDirectory()) {
+            root.mkdirs();
+        }
+        return root;
+    }
+
+    public static String categorize(String filename) {
+        String lower = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                || lower.endsWith(".webp") || lower.endsWith(".avif")) {
+            return "2d-texture";
+        }
+        if (lower.endsWith(".obj") || lower.endsWith(".glb") || lower.endsWith(".gltf")
+                || lower.endsWith(".stl") || lower.endsWith(".fbx")) {
+            return "3d-mesh";
+        }
+        if (lower.endsWith(".luau") || lower.endsWith(".lua")) {
+            return "vfx-script";
+        }
+        if (lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".gif")) {
+            return "media";
+        }
+        return "other";
+    }
+
+    public List<JSONObject> list(String categoryFilter) {
+        synchronized (LOCK) {
+            JSONArray arr = readIndexArray();
+            List<JSONObject> out = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                if (categoryFilter == null || categoryFilter.isEmpty() || "all".equals(categoryFilter)
+                        || categoryFilter.equals(item.optString("category"))) {
+                    out.add(item);
+                }
+            }
+            return out;
+        }
+    }
+
+    public JSONObject get(String id) {
+        synchronized (LOCK) {
+            JSONArray arr = readIndexArray();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item != null && id.equals(item.optString("id"))) {
+                    return item;
+                }
+            }
+            return null;
+        }
+    }
+
+    public JSONObject save(File source, String displayName, String category, JSONArray tags) throws Exception {
+        if (source == null || !source.isFile()) {
+            throw new IOException("Source asset file does not exist: " + source);
+        }
+        root();
+        byte[] bytes = readAll(source);
+        String sha256 = sha256Hex(bytes);
+        String original = source.getName();
+        int dot = original.lastIndexOf('.');
+        String ext = dot >= 0 ? original.substring(dot).toLowerCase(Locale.ROOT) : ".bin";
+        String base = (displayName == null || displayName.trim().isEmpty())
+                ? (dot >= 0 ? original.substring(0, dot) : original)
+                : displayName.trim();
+        String safeBase = base.replaceAll("[^A-Za-z0-9._-]+", "_");
+        if (safeBase.length() > 48) safeBase = safeBase.substring(0, 48);
+        String id = "asset-" + System.currentTimeMillis() + "-" + sha256.substring(0, 8);
+        String storedName = id + "_" + safeBase + ext;
+        File stored = new File(root, storedName);
+        writeAll(stored, bytes);
+
+        String resolvedCategory = (category == null || category.trim().isEmpty()) ? categorize(original) : category.trim();
+        JSONObject record = new JSONObject();
+        record.put("id", id);
+        record.put("name", displayName == null || displayName.trim().isEmpty() ? original : displayName.trim());
+        record.put("category", resolvedCategory);
+        record.put("filename", storedName);
+        record.put("path", stored.getAbsolutePath());
+        record.put("sourcePath", source.getAbsolutePath());
+        record.put("size", bytes.length);
+        record.put("sha256", sha256);
+        record.put("tags", tags == null ? new JSONArray() : tags);
+        record.put("createdAt", isoNow());
+
+        if ("2d-texture".equals(resolvedCategory)) {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(stored.getAbsolutePath(), opts);
+            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                record.put("width", opts.outWidth);
+                record.put("height", opts.outHeight);
+            }
+        } else if (ext.equals(".obj")) {
+            int[] counts = countObj(stored);
+            record.put("vertices", counts[0]);
+            record.put("triangles", counts[1]);
+        }
+
+        synchronized (LOCK) {
+            JSONArray existing = readIndexArray();
+            JSONArray next = new JSONArray();
+            next.put(record);
+            for (int i = 0; i < existing.length(); i++) {
+                next.put(existing.opt(i));
+            }
+            writeIndexArray(next);
+        }
+        return record;
+    }
+
+    public boolean delete(String id) {
+        synchronized (LOCK) {
+            JSONArray existing = readIndexArray();
+            JSONArray next = new JSONArray();
+            boolean removed = false;
+            for (int i = 0; i < existing.length(); i++) {
+                JSONObject item = existing.optJSONObject(i);
+                if (item != null && id.equals(item.optString("id"))) {
+                    String path = item.optString("path");
+                    if (!path.isEmpty()) {
+                        File f = new File(path);
+                        if (f.getParentFile() != null && f.getParentFile().equals(root) && f.isFile()) {
+                            f.delete();
+                        }
+                    }
+                    removed = true;
+                } else {
+                    next.put(existing.opt(i));
+                }
+            }
+            if (removed) {
+                try {
+                    writeIndexArray(next);
+                } catch (IOException ignored) {
+                }
+            }
+            return removed;
+        }
+    }
+
+    private JSONArray readIndexArray() {
+        if (!indexFile.isFile()) return new JSONArray();
+        try {
+            byte[] data = readAll(indexFile);
+            return new JSONArray(new String(data, StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+            return new JSONArray();
+        }
+    }
+
+    private void writeIndexArray(JSONArray arr) throws IOException {
+        root();
+        File tmp = new File(root, "index.json.tmp");
+        writeAll(tmp, (arr.toString(2) + "\n").getBytes(StandardCharsets.UTF_8));
+        if (!tmp.renameTo(indexFile)) {
+            writeAll(indexFile, (arr.toString(2) + "\n").getBytes(StandardCharsets.UTF_8));
+            tmp.delete();
+        }
+    }
+
+    private static int[] countObj(File file) {
+        int verts = 0;
+        int tris = 0;
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("v ")) verts++;
+                else if (line.startsWith("f ")) {
+                    String[] parts = line.substring(2).trim().split("\\s+");
+                    if (parts.length >= 3) tris += parts.length - 2;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return new int[]{verts, tris};
+    }
+
+    private static byte[] readAll(File file) throws IOException {
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buf = new byte[16384];
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            int n;
+            while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+            return out.toByteArray();
+        }
+    }
+
+    private static void writeAll(File file, byte[] data) throws IOException {
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(data);
+            out.flush();
+        }
+    }
+
+    private static String sha256Hex(byte[] data) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(data);
+        StringBuilder sb = new StringBuilder(digest.length * 2);
+        for (byte b : digest) {
+            sb.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+        }
+        return sb.toString();
+    }
+
+    private static String isoNow() {
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return fmt.format(new Date());
+    }
+}

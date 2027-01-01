@@ -98,6 +98,8 @@
                 <LinearLayout android:id="@+id/group_tools" style="@style/OceanNavParent"><TextView style="@style/OceanNavParentText" android:text="@string/tools_group"/><ImageView android:id="@+id/chevron_tools" style="@style/OceanChevron"/></LinearLayout>
                 <LinearLayout android:id="@+id/tools_children" style="@style/OceanNavChildren">
                     <TextView android:id="@+id/nav_playground" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_agent" android:text="@string/playground" />
+                    <TextView android:id="@+id/nav_library" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_files" android:text="Asset Library" />
+                    <TextView android:id="@+id/nav_viewport" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_preview" android:text="2D / 3D Viewport" />
                     <TextView android:id="@+id/nav_runtime_ports" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_ports" android:text="@string/runtime_ports" />
                     <TextView android:id="@+id/nav_browser" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_browser_nav" android:text="@string/browser" />
                     <TextView android:id="@+id/nav_private_browser" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_browser_private_nav" android:text="@string/secure_browser" />
@@ -109,6 +111,7 @@
                     <TextView android:id="@+id/nav_local_models" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_models" android:text="On-Device Local Models (GGUF)" />
                     <TextView android:id="@+id/nav_models" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_connections" android:text="Configure BYOK / Custom" />
                     <TextView android:id="@+id/nav_plugins" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_tools" android:text="Plugins &amp; MCP Hub" />
+                    <TextView android:id="@+id/nav_mcp_host" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_ports" android:text="Remote MCP Server (HTTPS)" />
                 </LinearLayout>
                 <TextView style="@style/OceanNavLabel" android:text="@string/system_group" />
                 <TextView android:id="@+id/nav_hub_device" style="@style/OceanNavChild" android:drawableStart="@drawable/ic_agent" android:text="Device Access" />

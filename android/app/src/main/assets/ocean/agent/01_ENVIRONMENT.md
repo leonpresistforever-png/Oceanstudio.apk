@@ -32,3 +32,13 @@ Ocean Studio enforces a strict, independent filesystem prefix completely isolate
 - Multiple CPU cores (AArch64 multi-core).
 - Memory-constrained mobile environment: always use reasonable compiler threads (e.g. `make -j2` or `-j4`) to prevent Out-Of-Memory (OOM) killer invocations.
 - Storage resides in internal flash memory with POSIX permissions enforced by the Android Linux kernel.
+
+---
+
+## 5. Creative VFX / 3D Studio, Asset Library & Remote MCP
+- **Ocean Flare (`~/.ocean-flare/flare_engine.py` / `ocean-flare`)**: Zero-dependency procedural 2D RGBA PNG VFX texture baker (`shockwave`, `slash`, `orb`, `ring`, `fire`, `smoke`, `lightning`, `flipbook4x4`), black-to-alpha extractor, 3D `.obj` / binary glTF 2.0 `.glb` mesh baker (`slash`, `tornado`, `dome`, `lightning`, `spiral`, `ring`, `crystal`, `beam`), Roblox Luau assembly generator, and optional Open Cloud uploader.
+- **Asset Library (`$HOME/library/`, `index.json`)**: Persistent store for PNG/JPG/WebP textures, 4×4 flipbooks, OBJ/GLB/GLTF/STL/FBX meshes, Luau scripts, and media, accessible from the app drawer (*Asset Library*) and MCP (`ocean_library_save`, `ocean_library_list`, `ocean_library_get`).
+- **Live 2D/3D Viewport (`OceanViewportActivity`)**: Lightweight on-demand native GLES 3D + checkerboard 2D / 4×4 flipbook viewer with live PNG screenshot capture (`ocean_viewport_render`, `ocean_viewport_screenshot`).
+- **Remote HTTPS MCP Server (`OceanMcpHostService` / `ocean-mcp-server`)**: One-tap Cloudflare Tunnel (`cloudflared`) Streamable HTTP MCP 2025-03-26 endpoint exposing all 16 tools with bearer auth and `batch-approved` execution (`ocean_exec_batch`).
+- For heavy desktop glibc tools (e.g., full Blender or PyTorch), use `proot-distro` (Ubuntu/Alpine/Arch). Always run `ocean_capabilities` / `ocean-flare capabilities` to check actual installed binaries before reporting a tool missing.
+
