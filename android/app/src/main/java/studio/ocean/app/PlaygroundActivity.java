@@ -37,6 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONObject;
+import studio.ocean.app.agents.AgentControlCenterActivity;
 import studio.ocean.app.library.OceanLibraryActivity;
 import studio.ocean.app.library.OceanLibraryStore;
 import studio.ocean.app.mcp.OceanMcpHostActivity;
@@ -52,6 +53,7 @@ import studio.ocean.app.providers.router.SmartRouter;
 import studio.ocean.app.providers.state.CredentialVault;
 import studio.ocean.app.providers.state.ProviderConnectionStore;
 import studio.ocean.app.render.OceanViewportActivity;
+import studio.ocean.app.rostudio.RoStudioBridge;
 
 /**
  * Full-screen Playground workspace synced live with:
@@ -183,7 +185,7 @@ public final class PlaygroundActivity extends Activity {
         studio.setTextColor(MINT);
         studio.setBackground(bg(MINT_BG, 16, MINT));
         studio.setContentDescription("Open RoStudio");
-        studio.setOnClickListener(v -> studio.ocean.app.rostudio.RoStudioBridge.launch(this, null));
+        studio.setOnClickListener(v -> RoStudioBridge.launch(this, null));
         top.addView(studio, new LinearLayout.LayoutParams(-2, dp(38)));
 
         FrameLayout body = new FrameLayout(this);
@@ -379,7 +381,7 @@ public final class PlaygroundActivity extends Activity {
             heroView.setVisibility(View.VISIBLE);
         });
         addDrawerItem("RoStudio (Roblox)", "Full native 3D/Luau studio + MCP", null,
-                () -> studio.ocean.app.rostudio.RoStudioBridge.launch(this, null));
+                () -> RoStudioBridge.launch(this, null));
         drawerAssetsSub = addDrawerItem("Assets & Library", "Synced Terminal meshes, PNGs & Luau", null, this::showLibraryAssetsSheet);
         drawerToolsSub = addDrawerItem("Available Tools", "Run Roblox & connected MCP tools", null, this::showToolsSheet);
         addDrawerItem("Ocean 3D Viewer", "Lightweight GLB / OBJ scene viewer", null,
@@ -387,7 +389,7 @@ public final class PlaygroundActivity extends Activity {
         addDrawerItem("Models & Providers", "Switch synced cloud or local model", null,
                 () -> startActivity(new Intent(this, ProvidersConnectActivity.class)));
         addDrawerItem("Agent Control Center", "Leads (1–3), sub-agents & ToolMesh", null,
-                () -> startActivity(new Intent(this, studio.ocean.app.agents.AgentControlCenterActivity.class)));
+                () -> startActivity(new Intent(this, AgentControlCenterActivity.class)));
         addDrawerItem("Remote MCP Server", "Cloudflare HTTPS MCP & tool host", null,
                 () -> startActivity(new Intent(this, OceanMcpHostActivity.class)));
 

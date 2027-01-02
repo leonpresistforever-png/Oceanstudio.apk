@@ -546,8 +546,8 @@ public final class AgentControlCenterActivity extends AppCompatActivity {
     private Button priBtn(String text) {
         Button b = new Button(this);
         b.setText(text); b.setAllCaps(false); b.setTextSize(12f);
-        b.setTextColor(0xFFFFFFFF);
-        b.setBackgroundResource(R.drawable.button_primary);
+        b.setTextColor(getColor(R.color.ocean_background));
+        b.setBackgroundResource(R.drawable.primary_button_background);
         return b;
     }
 
