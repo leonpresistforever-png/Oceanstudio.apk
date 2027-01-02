@@ -21,6 +21,10 @@ public final class OceanBrowserWebViewClient extends WebViewClient {
         boolean onExternalNavigation(Uri uri);
 
         void onSslError(SslErrorHandler handler, SslError error);
+
+        default boolean shouldInterceptOAuthCallback(Uri uri) {
+            return false;
+        }
     }
 
     private final Callback callback;
@@ -33,6 +37,9 @@ public final class OceanBrowserWebViewClient extends WebViewClient {
     @Override
     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
         Uri uri = request.getUrl();
+        if (callback.shouldInterceptOAuthCallback(uri)) {
+            return true;
+        }
         if (BrowserUrlHelper.shouldLeaveWebView(uri)) {
             return callback.onExternalNavigation(uri);
         }
@@ -43,6 +50,9 @@ public final class OceanBrowserWebViewClient extends WebViewClient {
     @SuppressWarnings("deprecation")
     public boolean shouldOverrideUrlLoading(WebView view, String url) {
         Uri uri = Uri.parse(url);
+        if (callback.shouldInterceptOAuthCallback(uri)) {
+            return true;
+        }
         if (BrowserUrlHelper.shouldLeaveWebView(uri)) {
             return callback.onExternalNavigation(uri);
         }
@@ -51,6 +61,14 @@ public final class OceanBrowserWebViewClient extends WebViewClient {
 
     @Override
     public void onPageStarted(WebView view, String url, Bitmap favicon) {
+        if (url != null) {
+            try {
+                if (callback.shouldInterceptOAuthCallback(Uri.parse(url))) {
+                    view.stopLoading();
+                    return;
+                }
+            } catch (Throwable ignored) {}
+        }
         mainFrameFailed = false;
         callback.onPageStarted(url);
     }

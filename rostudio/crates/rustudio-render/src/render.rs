@@ -10732,9 +10732,9 @@ impl Renderer {
             let used = self.texture_vram_bytes;
             let budget = self.texture_vram_budget.max(1);
             if used.saturating_mul(5) >= budget.saturating_mul(4) {
-                max_dim = max_dim.min(128);
-            } else if used.saturating_mul(2) >= budget {
                 max_dim = max_dim.min(256);
+            } else if used.saturating_mul(2) >= budget {
+                max_dim = max_dim.min(512);
             }
         }
 
@@ -10983,9 +10983,9 @@ impl Renderer {
             let used = self.texture_vram_bytes;
             let budget = self.texture_vram_budget.max(1);
             if used.saturating_mul(5) >= budget.saturating_mul(4) {
-                max_dim = max_dim.min(128);
-            } else if used.saturating_mul(2) >= budget {
                 max_dim = max_dim.min(256);
+            } else if used.saturating_mul(2) >= budget {
+                max_dim = max_dim.min(512);
             }
         }
         max_dim

@@ -3,7 +3,6 @@ package studio.ocean.app.providers;
 import android.content.Context;
 import android.net.Uri;
 import android.util.Base64;
-import androidx.browser.customtabs.CustomTabsIntent;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -129,11 +128,12 @@ public final class ProviderOAuthSession {
     }
 
     private void openCustomTab(Uri auth) {
-        CustomTabsIntent.Builder builder = new CustomTabsIntent.Builder();
-        builder.setShowTitle(true);
-        CustomTabsIntent tabs = builder.build();
-        tabs.intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-        tabs.launchUrl(context, auth);
+        android.content.Intent intent = new android.content.Intent(context, studio.ocean.app.browser.BrowserActivity.class);
+        intent.putExtra(studio.ocean.app.browser.BrowserActivity.EXTRA_INITIAL_URL, auth.toString());
+        intent.putExtra(studio.ocean.app.browser.BrowserActivity.EXTRA_OAUTH_REDIRECT_MODE, true);
+        intent.putExtra(studio.ocean.app.browser.BrowserActivity.EXTRA_OAUTH_LABEL, "Google OAuth");
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(intent);
     }
 
     private String awaitAuthorizationCode(String redirectUri) throws IOException {

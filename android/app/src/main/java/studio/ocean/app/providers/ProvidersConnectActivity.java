@@ -105,6 +105,8 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
     private ModelCatalogService modelCatalogService;
     private AuthOrchestrator authOrchestrator;
     private ActivityResultLauncher<Intent> authBrowserLauncher;
+    private ActivityResultLauncher<Intent> oauthBrowserLauncher;
+    @Nullable private java.util.function.Consumer<String> pendingOAuthCallback;
 
     // CLI Adapters
     private AntigravityCliAdapter antigravityCli;
@@ -134,6 +136,19 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 result -> {
                     renderProviders();
                     OceanMcpHostService.notifyToolsChanged();
+                });
+        oauthBrowserLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    java.util.function.Consumer<String> cb = pendingOAuthCallback;
+                    pendingOAuthCallback = null;
+                    if (result.getResultCode() == RESULT_OK && result.getData() != null && cb != null) {
+                        String url = result.getData().getStringExtra(
+                                studio.ocean.app.browser.BrowserActivity.EXTRA_OAUTH_CALLBACK_URL);
+                        if (url != null && !url.trim().isEmpty()) {
+                            cb.accept(url.trim());
+                        }
+                    }
                 });
 
         // Target application dedicated tools prefix (/data/data/studio.ocean.app/files/usr/bin)
@@ -1750,15 +1765,9 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                     copyRedirectBtn.setText("Copy: " + tx.redirectUri);
                     copyRedirectBtn.setOnClickListener(v -> copyToClipboard("OAuth Redirect URI", tx.redirectUri));
                     reopenBrowserBtn.setEnabled(true);
-                    reopenBrowserBtn.setOnClickListener(v -> {
-                        try {
-                            new androidx.browser.customtabs.CustomTabsIntent.Builder().setShowTitle(true).build()
-                                    .launchUrl(ProvidersConnectActivity.this, Uri.parse(tx.authUrl));
-                        } catch (Exception e) {
-                            Toast.makeText(ProvidersConnectActivity.this, "Browser launch failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-                        }
-                    });
-                    status.setText("Listening on " + tx.redirectUri + "\nComplete login in the browser, or paste the final redirect URL below if Android interrupts the listener.");
+                    reopenBrowserBtn.setText("Open Login in Ocean Browser");
+                    reopenBrowserBtn.setOnClickListener(v -> launchInOceanOAuthBrowser(tx.authUrl, cfg.name, doExchange));
+                    status.setText("Listening on " + tx.redirectUri + "\nComplete login inside Ocean Browser — the redirect is captured automatically (or paste it below).");
                     reopenBrowserBtn.performClick();
                 });
             } catch (Exception e) {
@@ -2204,13 +2213,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
 
             @Override
             public void onBrowserLaunchRequired(String authUrl) {
-                runOnUiThread(() -> {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)));
-                    } catch (Exception e) {
-                        Toast.makeText(ProvidersConnectActivity.this, "Could not open browser: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-                    }
-                });
+                runOnUiThread(() -> launchInOceanOAuthBrowser(authUrl, desc.title, null));
             }
 
             @Override
@@ -2303,7 +2306,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         layout.setPadding(pad, pad, pad, pad);
 
         TextView info = new TextView(this);
-        info.setText("1. Open the verification page in your external browser.\n2. Confirm the authorization code shown below:\n");
+        info.setText("1. Open the verification page in Ocean Browser.\n2. Confirm the authorization code shown below:\n");
         info.setTextColor(getColor(R.color.ocean_text_primary));
         info.setTextSize(14f);
         layout.addView(info);
@@ -2329,15 +2332,9 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
 
         dialogHolder[0] = OceanModal.create(this)
                 .setTitle(desc.title + " · Device Authorization")
-                .setExplanation("Confirm authorization in external browser.")
+                .setExplanation("Confirm authorization inside Ocean Browser.")
                 .setCustomView(layout)
-                .setPositiveButton("Open Browser", v -> {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(verificationUrl)));
-                    } catch (Exception e) {
-                        Toast.makeText(this, "Could not open browser: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-                    }
-                })
+                .setPositiveButton("Open Ocean Browser", v -> launchInOceanOAuthBrowser(verificationUrl, desc.title, null))
                 .setNegativeButton("Cancel", v -> {
                     canceled.set(true);
                 })
@@ -2426,14 +2423,55 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         status.setPadding(0, (int) (12 * density), 0, (int) (12 * density));
         layout.addView(status);
 
-        // Paste Redirect URL recovery box (shown when authorizing an OAuth provider)
+        // Collapsible BYO OAuth Client ID / Client Secret override (OmniRoute-style, sealed via POST body)
+        LinearLayout clientOverrideBox = new LinearLayout(this);
+        clientOverrideBox.setOrientation(LinearLayout.VERTICAL);
+        clientOverrideBox.setVisibility(View.GONE);
+        String savedCid = descriptor == null ? "" : (credentialVault.retrieve("oauth_cid_" + descriptor.id) == null ? "" : credentialVault.retrieve("oauth_cid_" + descriptor.id));
+        String savedCsec = descriptor == null ? "" : (credentialVault.retrieve("oauth_csec_" + descriptor.id) == null ? "" : credentialVault.retrieve("oauth_csec_" + descriptor.id));
+        Field clientIdField = field("Client ID (optional — overrides default)", savedCid);
+        clientIdField.input.setHint("e.g. 123456-abc.apps.googleusercontent.com");
+        Field clientSecretField = field("Client Secret (optional — stored encrypted)", savedCsec);
+        clientSecretField.input.setHint("Leave blank to use default registration");
+        clientSecretField.input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        Field scopeField = field("Scopes (optional)", "");
+        scopeField.input.setHint("Leave blank for default provider scopes");
+        clientOverrideBox.addView(clientIdField.container);
+        clientOverrideBox.addView(clientSecretField.container);
+        clientOverrideBox.addView(scopeField.container);
+        Button applyOverrideBtn = createPrimaryButton("Apply & Sign In with These Credentials", density);
+        applyOverrideBtn.setVisibility(descriptor != null ? View.VISIBLE : View.GONE);
+        clientOverrideBox.addView(applyOverrideBtn);
+        Button toggleOverrideBtn = createSecondaryButton("OAuth Client ID / Secret (Optional) ▾", density);
+        toggleOverrideBtn.setVisibility(descriptor != null ? View.VISIBLE : View.GONE);
+        toggleOverrideBtn.setOnClickListener(v -> {
+            boolean show = clientOverrideBox.getVisibility() != View.VISIBLE;
+            clientOverrideBox.setVisibility(show ? View.VISIBLE : View.GONE);
+            toggleOverrideBtn.setText(show ? "OAuth Client ID / Secret (Optional) ▴" : "OAuth Client ID / Secret (Optional) ▾");
+        });
+        layout.addView(toggleOverrideBtn);
+        layout.addView(clientOverrideBox);
+
+        // Step 1 action row: Open inside Ocean Browser + Copy URL + optional external fallback
+        LinearLayout browserActionBox = new LinearLayout(this);
+        browserActionBox.setOrientation(LinearLayout.VERTICAL);
+        browserActionBox.setVisibility(View.GONE);
+        Button openInAppBtn = createPrimaryButton("Open Login in Ocean Browser", density);
+        Button copyAuthUrlBtn = createSecondaryButton("Copy Authorization URL", density);
+        Button openExternalBtn = createSecondaryButton("Fallback: Open External Browser", density);
+        browserActionBox.addView(openInAppBtn);
+        browserActionBox.addView(copyAuthUrlBtn);
+        browserActionBox.addView(openExternalBtn);
+        layout.addView(browserActionBox);
+
+        // Step 2: Auto-captured callback OR manual Paste Redirect URL / code#state (OmniRoute-style)
         LinearLayout pasteBox = new LinearLayout(this);
         pasteBox.setOrientation(LinearLayout.VERTICAL);
         pasteBox.setVisibility(descriptor != null ? View.VISIBLE : View.GONE);
-        Field pasteRedirectField = field("Paste Redirect URL (if loopback timed out / killed)", "");
-        pasteRedirectField.input.setHint("http://127.0.0.1:<port>/callback?code=...&state=...");
+        Field pasteRedirectField = field("Step 2: Callback URL or code#state", "");
+        pasteRedirectField.input.setHint("http://127.0.0.1:<port>/callback?code=...&state=... or code#state");
         pasteBox.addView(pasteRedirectField.container);
-        Button finishRedirectBtn = createSecondaryButton("Finish with Redirect URL", density);
+        Button finishRedirectBtn = createSecondaryButton("Connect with Callback URL / Code", density);
         pasteBox.addView(finishRedirectBtn);
         layout.addView(pasteBox);
 
@@ -2459,23 +2497,77 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
         dialog.show();
-        OceanGatewayManager.Listener listener = gatewayListener(dialog, status, spinner, retry, recoveryBox, descriptor, density);
+        final String[] lastAuthUrl = {""};
+        OceanGatewayManager.Listener listener = gatewayListener(dialog, status, spinner, retry, recoveryBox,
+                browserActionBox, openInAppBtn, copyAuthUrlBtn, openExternalBtn, lastAuthUrl, pasteRedirectField, descriptor, density);
         finishRedirectBtn.setOnClickListener(v -> {
             String raw = pasteRedirectField.input.getText().toString();
             spinner.setVisibility(View.VISIBLE);
-            status.setText("Completing OAuth token exchange from pasted redirect URL…");
+            status.setText("Completing OAuth token exchange from callback / code…");
             OceanGatewayManager.get(this).submitManualCallback(raw, listener);
         });
-        if (descriptor == null) OceanGatewayManager.get(this).installAndStart(listener);
-        else OceanGatewayManager.get(this).connect(descriptor, listener);
+        Runnable startGatewayAuth = () -> {
+            if (descriptor == null) {
+                OceanGatewayManager.get(this).installAndStart(listener);
+                return;
+            }
+            String cid = clientIdField.input.getText().toString().trim();
+            String csec = clientSecretField.input.getText().toString().trim();
+            String sc = scopeField.input.getText().toString().trim();
+            if (credentialVault.isAvailable()) {
+                if (!cid.isEmpty()) credentialVault.store("oauth_cid_" + descriptor.id, cid);
+                else credentialVault.delete("oauth_cid_" + descriptor.id);
+                if (!csec.isEmpty()) credentialVault.store("oauth_csec_" + descriptor.id, csec);
+                else credentialVault.delete("oauth_csec_" + descriptor.id);
+            }
+            OceanGatewayManager.get(this).connect(descriptor, cid.isEmpty() ? null : cid, csec.isEmpty() ? null : csec, sc.isEmpty() ? null : sc, listener);
+        };
+        applyOverrideBtn.setOnClickListener(v -> {
+            spinner.setVisibility(View.VISIBLE);
+            retry.setVisibility(View.GONE);
+            recoveryBox.setVisibility(View.GONE);
+            status.setText("Restarting OAuth authorization with your client credentials…");
+            OceanGatewayManager.get(this).cancelAuthorization();
+            startGatewayAuth.run();
+        });
+        startGatewayAuth.run();
+    }
+
+    private void launchInOceanOAuthBrowser(@NonNull String url, @NonNull String label,
+                                           @Nullable java.util.function.Consumer<String> onCallback) {
+        try {
+            pendingOAuthCallback = onCallback;
+            Intent intent = new Intent(this, studio.ocean.app.browser.BrowserActivity.class);
+            intent.putExtra(studio.ocean.app.browser.BrowserActivity.EXTRA_INITIAL_URL, url);
+            intent.putExtra(studio.ocean.app.browser.BrowserActivity.EXTRA_OAUTH_REDIRECT_MODE, true);
+            intent.putExtra(studio.ocean.app.browser.BrowserActivity.EXTRA_OAUTH_LABEL, label);
+            oauthBrowserLauncher.launch(intent);
+        } catch (Exception e) {
+            pendingOAuthCallback = null;
+            Toast.makeText(this, "Could not open Ocean Browser: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Nullable
+    private static String extractSafeHttpsUrl(@Nullable String text) {
+        if (text == null) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:validation_url|appeal_url|verification_url|url)=(https://[^\\s\\];\"']+)").matcher(text);
+        if (m.find()) return m.group(1);
+        return null;
     }
 
     private OceanGatewayManager.Listener gatewayListener(Dialog dialog, TextView status, ProgressBar spinner, Button retry) {
-        return gatewayListener(dialog, status, spinner, retry, null, null, 2f);
+        return gatewayListener(dialog, status, spinner, retry, null, null, null, null, null, null, null, null, 2f);
     }
 
     private OceanGatewayManager.Listener gatewayListener(Dialog dialog, TextView status, ProgressBar spinner,
                                                          Button retry, @Nullable LinearLayout recoveryBox,
+                                                         @Nullable LinearLayout browserActionBox,
+                                                         @Nullable Button openInAppBtn,
+                                                         @Nullable Button copyAuthUrlBtn,
+                                                         @Nullable Button openExternalBtn,
+                                                         @Nullable String[] lastAuthUrl,
+                                                         @Nullable Field pasteRedirectField,
                                                          @Nullable ProviderDescriptor descriptor, float density) {
         return new OceanGatewayManager.Listener() {
             @Override public void progress(String message) { runOnUiThread(() -> {
@@ -2483,9 +2575,33 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 if (message.startsWith("Ocean gateway is running") && spinner != null) spinner.setVisibility(View.GONE);
             }); }
             @Override public void authorize(String url) { runOnUiThread(() -> {
-                try { new androidx.browser.customtabs.CustomTabsIntent.Builder().setShowTitle(true).build()
-                        .launchUrl(ProvidersConnectActivity.this, Uri.parse(url)); }
-                catch (Exception error) { failed("Could not open the system browser: " + error.getMessage()); }
+                if (lastAuthUrl != null) lastAuthUrl[0] = url;
+                java.util.function.Consumer<String> cbConsumer = capturedUrl -> {
+                    if (pasteRedirectField != null) pasteRedirectField.input.setText(capturedUrl);
+                    if (spinner != null) spinner.setVisibility(View.VISIBLE);
+                    if (status != null) status.setText("Callback captured inside Ocean Browser — exchanging token & checking models…");
+                    OceanGatewayManager.get(ProvidersConnectActivity.this).submitManualCallback(capturedUrl, this);
+                };
+                if (browserActionBox != null) browserActionBox.setVisibility(View.VISIBLE);
+                if (openInAppBtn != null) {
+                    openInAppBtn.setOnClickListener(v -> launchInOceanOAuthBrowser(url,
+                            descriptor != null ? descriptor.title : "Ocean Gateway", cbConsumer));
+                }
+                if (copyAuthUrlBtn != null) {
+                    copyAuthUrlBtn.setOnClickListener(v -> copyToClipboard("Authorization URL", url));
+                }
+                if (openExternalBtn != null) {
+                    openExternalBtn.setOnClickListener(v -> {
+                        try {
+                            new androidx.browser.customtabs.CustomTabsIntent.Builder().setShowTitle(true).build()
+                                    .launchUrl(ProvidersConnectActivity.this, Uri.parse(url));
+                        } catch (Exception error) {
+                            Toast.makeText(ProvidersConnectActivity.this, "External browser failed: " + error.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+                // Default: open directly inside Ocean's OWN built-in BrowserActivity (no external browser).
+                launchInOceanOAuthBrowser(url, descriptor != null ? descriptor.title : "Ocean Gateway", cbConsumer);
             }); }
             @Override public void connected(ProviderConnection connection) { runOnUiThread(() -> {
                 if (dialog != null) dialog.dismiss();
@@ -2495,37 +2611,44 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             }); }
             @Override public void failed(String message) { runOnUiThread(() -> {
                 if (spinner != null) spinner.setVisibility(View.GONE);
+                String safeVerifyUrl = extractSafeHttpsUrl(message);
+                boolean is403 = message != null && message.contains("HTTP 403");
                 boolean isProvision503 = message != null
                         && (message.contains("503") || message.toLowerCase(java.util.Locale.ROOT).contains("provisioning"));
                 if (status != null) {
-                    if (isProvision503) {
-                        status.setText("Google Cloud Code Assist returned HTTP 503 (project provisioning not completed on this account).\n\n"
-                                + "Retry Direct Connect (now using the dedicated IDE/VSCODE profile), try the agy CLI bridge ('agy login --no-browser' + 'agy usage --json'), or optionally use a limited-quota Gemini API key:\n\n"
+                    if (safeVerifyUrl != null) {
+                        status.setText("Google requires account verification before API access is allowed:\n\n" + message);
+                    } else if (isProvision503) {
+                        status.setText("Google Cloud Code Assist returned HTTP 503 (project provisioning incomplete on this account).\n\n"
+                                + "Retry with the ANTIGRAVITY profile, or expand OAuth Client ID / Secret above to use your own Google OAuth client:\n\n"
                                 + message);
+                    } else if (is403) {
+                        status.setText("Upstream returned HTTP 403. See exact provider detail below:\n\n" + message);
                     } else {
                         status.setText(message);
                     }
                 } else {
                     Toast.makeText(ProvidersConnectActivity.this, message, Toast.LENGTH_LONG).show();
                 }
-                if (isProvision503 && recoveryBox != null && dialog != null) {
+                if (recoveryBox != null && dialog != null) {
                     recoveryBox.removeAllViews();
-                    recoveryBox.setVisibility(View.VISIBLE);
-                    Button agyRecovery = createPrimaryButton("Try agy CLI Bridge", density);
-                    agyRecovery.setOnClickListener(v -> {
-                        dialog.dismiss();
-                        ProviderDescriptor cliDesc = ProviderRegistry.find(ProviderRegistry.ID_ANTIGRAVITY);
-                        connectViaOfficialCli(cliDesc != null ? cliDesc : descriptor);
-                    });
-                    recoveryBox.addView(agyRecovery);
-
-                    Button keyRecovery = createSecondaryButton("Optional: Gemini API Key (limited quota)", density);
-                    keyRecovery.setOnClickListener(v -> {
-                        dialog.dismiss();
-                        ProviderDescriptor geminiDesc = ProviderRegistry.find(ProviderRegistry.ID_GOOGLE);
-                        showApiKeyDialog(geminiDesc != null ? geminiDesc : descriptor, null);
-                    });
-                    recoveryBox.addView(keyRecovery);
+                    if (safeVerifyUrl != null) {
+                        recoveryBox.setVisibility(View.VISIBLE);
+                        Button verifyBtn = createPrimaryButton("Verify Account in Ocean Browser", density);
+                        verifyBtn.setOnClickListener(v -> launchInOceanOAuthBrowser(safeVerifyUrl, "Account Verification", null));
+                        recoveryBox.addView(verifyBtn);
+                    } else if (is403 || isProvision503) {
+                        recoveryBox.setVisibility(View.VISIBLE);
+                        Button keyRecovery = createSecondaryButton("Optional: Gemini API Key (Google AI Studio)", density);
+                        keyRecovery.setOnClickListener(v -> {
+                            dialog.dismiss();
+                            ProviderDescriptor geminiDesc = ProviderRegistry.find(ProviderRegistry.ID_GOOGLE);
+                            showApiKeyDialog(geminiDesc != null ? geminiDesc : descriptor, null);
+                        });
+                        recoveryBox.addView(keyRecovery);
+                    } else {
+                        recoveryBox.setVisibility(View.GONE);
+                    }
                 }
                 if (retry != null) retry.setVisibility(View.VISIBLE);
             }); }

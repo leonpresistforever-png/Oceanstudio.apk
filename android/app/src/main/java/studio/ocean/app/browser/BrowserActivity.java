@@ -82,6 +82,9 @@ public final class BrowserActivity extends AppCompatActivity {
     public static final String EXTRA_AUTH_AUTO_CAPTURE = "ocean_auth_auto_capture";
     public static final String EXTRA_AUTH_VERIFY_JSON_KEY = "ocean_auth_verify_json_key";
     public static final String EXTRA_AUTH_VERIFY_HTML_MARKER = "ocean_auth_verify_html_marker";
+    public static final String EXTRA_OAUTH_REDIRECT_MODE = "ocean_oauth_redirect_mode";
+    public static final String EXTRA_OAUTH_LABEL = "ocean_oauth_label";
+    public static final String EXTRA_OAUTH_CALLBACK_URL = "ocean_oauth_callback_url";
 
     private static final String PREF_LOCK = "ocean_browser_security_pref";
     private static final String KEY_PIN = "browser_tab_lock_pin";
@@ -124,6 +127,9 @@ public final class BrowserActivity extends AppCompatActivity {
     private boolean authAutoCapture;
     private boolean authCaptureInFlight;
     private boolean authAutoTried;
+    private boolean oauthRedirectMode;
+    private boolean oauthCallbackDelivered;
+    @Nullable private String oauthLabel;
 
     @Nullable private BrowserHistoryStore historyStore;
     @Nullable private SessionVault sessionVault;
@@ -191,6 +197,19 @@ public final class BrowserActivity extends AppCompatActivity {
 
     private void initAuthCaptureMode(@Nullable Intent intent) {
         if (intent == null) return;
+        if (intent.getBooleanExtra(EXTRA_OAUTH_REDIRECT_MODE, false)) {
+            oauthRedirectMode = true;
+            oauthLabel = intent.getStringExtra(EXTRA_OAUTH_LABEL);
+            if (oauthLabel == null || oauthLabel.trim().isEmpty()) oauthLabel = "Provider Sign-In";
+            if (authBar != null) authBar.setVisibility(View.VISIBLE);
+            if (authTitle != null) authTitle.setText("OAuth Sign-In · " + oauthLabel);
+            if (authMirrorCb != null) authMirrorCb.setVisibility(View.GONE);
+            if (authSaveBtn != null) authSaveBtn.setVisibility(View.GONE);
+            if (authStatus != null) {
+                authStatus.setText("Sign in inside Ocean Browser. Once redirected to localhost or ocean://, Ocean captures the callback automatically.");
+            }
+            return;
+        }
         String id = intent.getStringExtra(EXTRA_AUTH_CAPTURE_ID);
         if (id == null || id.trim().isEmpty()) return;
         authCaptureId = id.trim();
@@ -269,9 +288,12 @@ public final class BrowserActivity extends AppCompatActivity {
         settings.setDatabaseEnabled(true);
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
-        settings.setSupportMultipleWindows(true);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setSupportMultipleWindows(!oauthRedirectMode);
+        settings.setJavaScriptCanOpenWindowsAutomatically(oauthRedirectMode);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        if (oauthRedirectMode) {
+            settings.setUserAgentString(buildOAuthCompatibleUserAgent(this));
+        }
 
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
@@ -298,12 +320,27 @@ public final class BrowserActivity extends AppCompatActivity {
 
             @Override
             public void onCreateWindow(WebView view, String url) {
-                addTab(url);
+                if (oauthRedirectMode && url != null && !url.isEmpty()) {
+                    if (tryInterceptOAuthCallback(Uri.parse(url))) return;
+                    navigateTo(url);
+                } else {
+                    addTab(url);
+                }
             }
         }));
         webView.setWebViewClient(new OceanBrowserWebViewClient(new OceanBrowserWebViewClient.Callback() {
             @Override
+            public boolean shouldInterceptOAuthCallback(Uri uri) {
+                return tryInterceptOAuthCallback(uri);
+            }
+
+            @Override
             public void onPageStarted(String url) {
+                if (url != null) {
+                    try {
+                        if (tryInterceptOAuthCallback(Uri.parse(url))) return;
+                    } catch (Throwable ignored) {}
+                }
                 hideError();
                 updateUrlBar(url);
                 trackAuthPageIfApplicable(url);
@@ -315,12 +352,17 @@ public final class BrowserActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(String url, boolean failed) {
                 progressBar.setVisibility(View.GONE);
+                if (url != null) {
+                    try {
+                        if (tryInterceptOAuthCallback(Uri.parse(url))) return;
+                    } catch (Throwable ignored) {}
+                }
                 if (!failed) {
                     currentTab().url = url;
                     updateUrlBar(url);
                     saveWebState();
                     trackAuthPageIfApplicable(url);
-                    if (historyStore != null && authCaptureId == null) {
+                    if (historyStore != null && authCaptureId == null && !oauthRedirectMode) {
                         historyStore.recordVisit(url, currentTab().title);
                     }
                     if (authCaptureId != null) {
@@ -335,6 +377,11 @@ public final class BrowserActivity extends AppCompatActivity {
 
             @Override
             public void onReceivedError(String url, CharSequence description) {
+                if (url != null) {
+                    try {
+                        if (tryInterceptOAuthCallback(Uri.parse(url))) return;
+                    } catch (Throwable ignored) {}
+                }
                 showError(getString(R.string.browser_error_title),
                         getString(R.string.browser_error_message,
                                 getString(R.string.browser_load_failed),
@@ -343,6 +390,7 @@ public final class BrowserActivity extends AppCompatActivity {
 
             @Override
             public boolean onExternalNavigation(Uri uri) {
+                if (tryInterceptOAuthCallback(uri)) return true;
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, uri));
                     return true;
@@ -362,6 +410,72 @@ public final class BrowserActivity extends AppCompatActivity {
                         .show();
             }
         }));
+    }
+
+    private static String buildOAuthCompatibleUserAgent(@NonNull Context ctx) {
+        String ua = WebSettings.getDefaultUserAgent(ctx);
+        if (ua == null || ua.isEmpty()) {
+            return "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+        }
+        return ua.replace("; wv)", ")")
+                .replace("; wv ", " ")
+                .replaceAll("\\s*Version/\\d+(?:\\.\\d+)*\\s*", " ")
+                .trim();
+    }
+
+    private boolean tryInterceptOAuthCallback(@Nullable Uri uri) {
+        if (!oauthRedirectMode || uri == null || oauthCallbackDelivered) return false;
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        String path = uri.getPath() == null ? "" : uri.getPath();
+        boolean isLoopbackCb = "http".equals(scheme)
+                && ("127.0.0.1".equals(host) || "localhost".equals(host))
+                && (path.startsWith("/callback") || path.startsWith("/auth/callback") || path.startsWith("/oauth/callback"));
+        boolean isOceanCb = "ocean".equals(scheme)
+                && ("auth".equals(host) || "gateway".equals(host));
+        if (!isLoopbackCb && !isOceanCb) return false;
+        String rawQuery = uri.getRawQuery() == null ? "" : uri.getRawQuery();
+        if (!rawQuery.contains("code=") && !rawQuery.contains("error=") && !"gateway".equals(host)) {
+            return false;
+        }
+        oauthCallbackDelivered = true;
+        String full = uri.toString();
+        CookieManager.getInstance().flush();
+        if (getCallingActivity() != null) {
+            Intent res = new Intent();
+            res.putExtra(EXTRA_OAUTH_CALLBACK_URL, full);
+            setResult(RESULT_OK, res);
+            Toast.makeText(this, "Authorization captured — completing connection…", Toast.LENGTH_SHORT).show();
+            finish();
+            return true;
+        }
+        // Fallback when opened without startActivityForResult: OmniRoute-style Copy URL screen.
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad, pad, pad);
+        TextView hint = new TextView(this);
+        hint.setText("Copy this callback URL and paste it into Ocean Providers:");
+        hint.setTextColor(getColor(R.color.ocean_ink));
+        box.addView(hint);
+        EditText urlOut = new EditText(this);
+        urlOut.setText(full);
+        urlOut.setTextSize(12f);
+        urlOut.setKeyListener(null);
+        urlOut.setTextIsSelectable(true);
+        box.addView(urlOut);
+        OceanModal.create(this)
+                .setTitle("Copy Callback URL")
+                .setCustomView(box)
+                .setPositiveButton("Copy & Return", v -> {
+                    android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cb != null) cb.setPrimaryClip(android.content.ClipData.newPlainText("OAuth Callback", full));
+                    Toast.makeText(this, "Callback URL copied", Toast.LENGTH_SHORT).show();
+                    finish();
+                })
+                .setNegativeButton("Close", v -> finish())
+                .show();
+        return true;
     }
 
     private void handleAuthPageFinished(@Nullable String url) {
@@ -1212,7 +1326,9 @@ public final class BrowserActivity extends AppCompatActivity {
                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
                             + "Chrome/120.0.0.0 Safari/537.36 OceanDesktop");
         } else {
-            settings.setUserAgentString(WebSettings.getDefaultUserAgent(this));
+            settings.setUserAgentString(oauthRedirectMode
+                    ? buildOAuthCompatibleUserAgent(this)
+                    : WebSettings.getDefaultUserAgent(this));
         }
     }
 

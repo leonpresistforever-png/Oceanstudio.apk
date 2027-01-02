@@ -55,6 +55,7 @@ public final class OceanGatewayManager {
     private volatile String pendingRedirect;
     private volatile String pendingVerifier;
     private volatile String pendingState;
+    private volatile String pendingAuthUrl;
 
     private OceanGatewayManager(Context context) {
         this.context = context;
@@ -64,6 +65,9 @@ public final class OceanGatewayManager {
         port = context.getSharedPreferences("ocean_gateway", 0).getInt("port", 20129);
     }
     public String baseUrl() { return "http://127.0.0.1:" + port + "/v1"; }
+    public String getPendingAuthUrl() {
+        return pendingAuthUrl != null ? pendingAuthUrl : context.getSharedPreferences("ocean_gateway", 0).getString("pending_auth_url", "");
+    }
 
     public void installAndStart(Listener listener) {
         worker.execute(() -> {
@@ -73,34 +77,44 @@ public final class OceanGatewayManager {
     }
 
     public void connect(ProviderDescriptor descriptor, Listener listener) {
+        connect(descriptor, null, null, null, listener);
+    }
+
+    public void connect(ProviderDescriptor descriptor, String customClientId, String customClientSecret,
+                        String customScope, Listener listener) {
         String upstream = upstreamProvider(descriptor.id);
         if (upstream == null) { listener.failed("No gateway adapter selected"); return; }
         synchronized (this) {
-            if (activeListener != null) { listener.progress("Complete the account authorization already open in your browser (or paste the redirect URL below)."); return; }
+            if (activeListener != null) { listener.progress("Complete the account authorization already open in Ocean Browser (or paste the redirect URL / code#state below)."); return; }
             activeListener = listener;
         }
         worker.execute(() -> {
             try {
                 if (!vault.isAvailable()) throw new IOException("Android credential encryption is unavailable");
                 ensureReady(listener);
-                // Reuse a previously authorized upstream account after app restart.
-                JSONArray existing = client.connections(upstream).optJSONArray("connections");
-                if (existing != null) for (int i = 0; i < existing.length(); i++) {
-                    JSONObject account = existing.getJSONObject(i);
-                    if (account.optBoolean("isActive", true)) {
-                        try { verifyAccount(descriptor, upstream, account, listener); }
-                        finally { finishAuthorization(); }
-                        return;
+                boolean hasCustomClient = (customClientId != null && !customClientId.trim().isEmpty())
+                        || (customClientSecret != null && !customClientSecret.trim().isEmpty());
+                // Reuse a previously authorized upstream account after app restart unless user supplied custom client creds.
+                if (!hasCustomClient) {
+                    JSONArray existing = client.connections(upstream).optJSONArray("connections");
+                    if (existing != null) for (int i = 0; i < existing.length(); i++) {
+                        JSONObject account = existing.getJSONObject(i);
+                        if (account.optBoolean("isActive", true)) {
+                            try { verifyAccount(descriptor, upstream, account, listener); }
+                            finally { finishAuthorization(); }
+                            return;
+                        }
                     }
                 }
                 if (activeListener != listener) return;
                 returnTicket = randomHex();
                 String returnUri = "ocean://gateway/return?ticket=" + returnTicket;
-                receiver = new OAuthLoopbackReceiver("codex".equals(upstream) ? 1455 : 0,
+                boolean useCustomClient = customClientId != null && !customClientId.trim().isEmpty();
+                receiver = new OAuthLoopbackReceiver(("codex".equals(upstream) && !useCustomClient) ? 1455 : 0,
                         "codex".equals(upstream) ? "/auth/callback" : "/callback", returnUri,
                         "codex".equals(upstream) ? "localhost" : "127.0.0.1");
                 OAuthLoopbackReceiver current = receiver;
-                JSONObject auth = client.authorize(upstream, current.redirectUri());
+                JSONObject auth = client.authorize(upstream, current.redirectUri(), customClientId, customClientSecret, customScope);
                 String authUrl = auth.optString("authUrl"), state = auth.optString("state");
                 String verifier = auth.optString("codeVerifier"), redirect = auth.optString("redirectUri");
                 URI authorization = new URI(authUrl);
@@ -124,12 +138,14 @@ public final class OceanGatewayManager {
                 pendingRedirect = redirect;
                 pendingVerifier = verifier;
                 pendingState = state;
+                pendingAuthUrl = authUrl;
                 vault.store("gateway_pending_verifier", verifier);
                 context.getSharedPreferences("ocean_gateway", 0).edit()
                         .putString("pending_provider_id", descriptor.id)
                         .putString("pending_upstream", upstream)
                         .putString("pending_redirect", redirect)
                         .putString("pending_state", state)
+                        .putString("pending_auth_url", authUrl)
                         .putLong("pending_expires_at", System.currentTimeMillis() + 600_000L)
                         .apply();
                 current.listen(state, new OAuthLoopbackReceiver.Listener() {
@@ -143,21 +159,21 @@ public final class OceanGatewayManager {
                             receiver = null;
                             activeListener = null;
                         }
-                        listener.failed(error + " You can paste the redirect URL below to finish exchanging the code.");
+                        listener.failed(error + " You can paste the redirect URL or code#state below to finish exchanging the code.");
                     }
                 });
-                listener.progress("Sign in to " + descriptor.title + " in your browser. Ocean catches the loopback redirect automatically — or paste the redirect URL below if Android interrupts the listener.");
+                listener.progress("Sign in to " + descriptor.title + " inside Ocean Browser. Ocean captures the redirect automatically — or paste the redirect URL / code#state below.");
                 listener.authorize(authUrl);
             } catch (Exception error) { finishAuthorization(); listener.failed(message(error)); }
         });
     }
 
-    /** Completes a pending gateway OAuth/PKCE exchange from a manually pasted redirect URL. */
+    /** Completes a pending gateway OAuth/PKCE exchange from a callback URL (intercepted or pasted) or code#state. */
     public void submitManualCallback(String rawCallbackUrl, Listener listener) {
         worker.execute(() -> {
             try {
                 String clean = rawCallbackUrl == null ? "" : rawCallbackUrl.trim().replaceAll("[\\r\\n]+", "");
-                if (clean.isEmpty()) throw new IOException("Paste the full redirect URL containing ?code=...&state=...");
+                if (clean.isEmpty()) throw new IOException("Paste the full redirect URL containing ?code=...&state=... (or code#state).");
                 SharedPreferences prefs = context.getSharedPreferences("ocean_gateway", 0);
                 String upstream = pendingUpstream != null ? pendingUpstream : prefs.getString("pending_upstream", null);
                 String redirect = pendingRedirect != null ? pendingRedirect : prefs.getString("pending_redirect", null);
@@ -172,18 +188,29 @@ public final class OceanGatewayManager {
                 ProviderDescriptor desc = pendingDescriptor != null ? pendingDescriptor
                         : studio.ocean.app.providers.ProviderRegistry.find(provId);
                 if (desc == null) throw new IOException("Provider descriptor unavailable for " + provId);
+                // Support OmniRoute-style bare `code#state` paste by synthesizing the bound loopback callback URL.
+                if (!clean.startsWith("http://") && !clean.startsWith("https://") && !clean.startsWith("ocean://")) {
+                    String[] parts = clean.split("#", 2);
+                    String pastedCode = parts[0].trim();
+                    String pastedState = parts.length > 1 ? parts[1].trim() : state;
+                    if (pastedCode.isEmpty()) throw new IOException("Authorization code cannot be empty.");
+                    clean = redirect + "?code=" + URLEncoder.encode(pastedCode, "UTF-8")
+                            + "&state=" + URLEncoder.encode(pastedState, "UTF-8");
+                }
                 URI parsed = new URI(clean);
                 String scheme = parsed.getScheme() == null ? "" : parsed.getScheme().toLowerCase(Locale.ROOT);
                 String host = parsed.getHost() == null ? "" : parsed.getHost().toLowerCase(Locale.ROOT);
-                if (!"http".equals(scheme) || (!"127.0.0.1".equals(host) && !"localhost".equals(host))) {
-                    throw new IOException("Expected a loopback redirect URL starting with http://127.0.0.1: or http://localhost:");
+                boolean isLoopback = "http".equals(scheme) && ("127.0.0.1".equals(host) || "localhost".equals(host));
+                boolean isAppScheme = "ocean".equals(scheme) && ("auth".equals(host) || "gateway".equals(host));
+                if (!isLoopback && !isAppScheme) {
+                    throw new IOException("Expected http://127.0.0.1:..., http://localhost:..., ocean://auth/callback, or code#state.");
                 }
                 Map<String, String> values = query(parsed.getRawQuery());
                 String returnedState = values.get("state");
                 if (returnedState == null || !MessageDigest.isEqual(
                         state.getBytes(StandardCharsets.UTF_8),
                         returnedState.getBytes(StandardCharsets.UTF_8))) {
-                    throw new IOException("Callback state mismatch — make sure you pasted the redirect from the latest sign-in attempt.");
+                    throw new IOException("Callback state mismatch — make sure you used the redirect from the latest sign-in attempt.");
                 }
                 ensureReady(listener);
                 completeAuthorizationFromCallback(desc, upstream, redirect, verifier, state, clean, listener);
@@ -219,12 +246,14 @@ public final class OceanGatewayManager {
         pendingRedirect = null;
         pendingVerifier = null;
         pendingState = null;
+        pendingAuthUrl = null;
         vault.delete("gateway_pending_verifier");
         context.getSharedPreferences("ocean_gateway", 0).edit()
                 .remove("pending_provider_id")
                 .remove("pending_upstream")
                 .remove("pending_redirect")
                 .remove("pending_state")
+                .remove("pending_auth_url")
                 .remove("pending_expires_at")
                 .apply();
     }

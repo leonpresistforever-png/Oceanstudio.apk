@@ -33,8 +33,21 @@ public final class GatewayClient {
         if (cookie == null) throw new IOException("Gateway did not issue a management session");
     }
     public JSONObject authorize(String provider, String redirect) throws Exception {
-        return request("GET", "/api/oauth/" + safeId(provider) + "/authorize?redirect_uri="
-                + URLEncoder.encode(redirect, "UTF-8"), null, null, 20);
+        return authorize(provider, redirect, null, null, null);
+    }
+    public JSONObject authorize(String provider, String redirect, String clientId, String clientSecret, String scope) throws Exception {
+        String cid = clientId == null ? "" : clientId.trim();
+        String csec = clientSecret == null ? "" : clientSecret.trim();
+        String sc = scope == null ? "" : scope.trim();
+        if (cid.isEmpty() && csec.isEmpty() && sc.isEmpty()) {
+            return request("GET", "/api/oauth/" + safeId(provider) + "/authorize?redirect_uri="
+                    + URLEncoder.encode(redirect, "UTF-8"), null, null, 20);
+        }
+        JSONObject body = new JSONObject().put("redirectUri", redirect);
+        if (!cid.isEmpty()) body.put("clientId", cid);
+        if (!csec.isEmpty()) body.put("clientSecret", csec);
+        if (!sc.isEmpty()) body.put("scope", sc);
+        return request("POST", "/api/oauth/" + safeId(provider) + "/authorize", body, null, 20);
     }
     public JSONObject exchange(String provider, String code, String redirect, String verifier, String state) throws Exception {
         return request("POST", "/api/oauth/" + safeId(provider) + "/exchange", new JSONObject()

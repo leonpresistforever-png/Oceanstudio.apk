@@ -675,6 +675,12 @@ impl GpuCaps {
     /// Starting maximum dimension for uploaded part textures before budget
     /// pressure steps it down further. Capable > 3 GiB GPUs upload full size.
     pub fn initial_texture_max_dim(&self) -> u32 {
+        if let Ok(v) = std::env::var("RUSTUDIO_MAX_TEXTURE_DIM") {
+            if let Ok(dim) = v.trim().parse::<u32>() {
+                let hw_max = self.limits.max_texture_dimension_2d.max(128);
+                return dim.clamp(128, 4096).min(hw_max);
+            }
+        }
         #[cfg(target_os = "android")]
         {
             return if android_is_low_ram() { 256 } else { 512 };

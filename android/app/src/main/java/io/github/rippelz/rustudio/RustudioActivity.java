@@ -209,7 +209,7 @@ public class RustudioActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        applyOceanEnv(getIntent());
+        RoStudioCompat.Result compat = applyOceanEnv(getIntent());
         extractBundledResources();
         handleIncomingIntent(getIntent());
         super.onCreate(savedInstanceState);
@@ -224,6 +224,12 @@ public class RustudioActivity extends NativeActivity {
         installThermalObserver();
         refreshMemoryInfoIfStale();
         captureRecentAnrTracesAsync();
+        final Context appCtx = getApplicationContext();
+        new Handler(Looper.getMainLooper()).postDelayed(() -> RoStudioCompat.markStableIfStillRunning(appCtx), 25_000L);
+        if (compat != null && compat.safeMode && compat.bannerMessage != null) {
+            new Handler(Looper.getMainLooper()).post(() ->
+                    Toast.makeText(RustudioActivity.this, compat.bannerMessage, Toast.LENGTH_LONG).show());
+        }
     }
 
     /**
@@ -982,6 +988,7 @@ public class RustudioActivity extends NativeActivity {
         playDiscovery.browse(this, false);
         playDiscovery.request(this, 0, "", "");
         stopKeepAliveService();
+        RoStudioCompat.markCleanExit(this);
         // winit 0.30 ignores Android's MainEvent::Destroy, so calling
         // NativeActivity's super.onDestroy() deadlocks the UI thread forever in
         // android-activity's notify_destroyed() waiting for android_main to
@@ -1097,9 +1104,7 @@ public class RustudioActivity extends NativeActivity {
             if (am != null) {
                 ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
                 am.getMemoryInfo(mi);
-                long threshold = (level == TRIM_MEMORY_MODERATE)
-                    ? 384L * 1024L * 1024L
-                    : 512L * 1024L * 1024L;
+                long threshold = 256L * 1024L * 1024L;
                 if (mi.lowMemory || mi.availMem < threshold) {
                     lowMemoryFlag.set(true);
                     safeNativeLowMemory();
@@ -1258,7 +1263,8 @@ public class RustudioActivity extends NativeActivity {
         }
     }
 
-    private void applyOceanEnv(Intent intent) {
+    private RoStudioCompat.Result applyOceanEnv(Intent intent) {
+        RoStudioCompat.Result compat = null;
         try {
             File cfgDir = new File(getFilesDir(), "config");
             if (!cfgDir.exists()) cfgDir.mkdirs();
@@ -1279,9 +1285,11 @@ public class RustudioActivity extends NativeActivity {
                     android.system.Os.setenv("RUSTUDIO_MCP_SETTINGS", mcpSettings, true);
                 }
             }
+            compat = RoStudioCompat.apply(this);
         } catch (Throwable t) {
             Log.w(TAG, "applyOceanEnv failed", t);
         }
+        return compat;
     }
 
     private void extractBundledResources() {
