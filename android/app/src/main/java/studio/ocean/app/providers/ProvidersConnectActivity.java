@@ -28,8 +28,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import studio.ocean.app.OceanModal;
+import studio.ocean.app.browser.storage.BrowserCookieVaultStore;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -72,6 +74,8 @@ import studio.ocean.app.providers.gateway.OceanGatewayManager;
  * Implements compact monochrome UI/UX, non-deceptive quota inspection, and strict preflight validation.
  */
 public final class ProvidersConnectActivity extends AppCompatActivity {
+
+    public static final String EXTRA_PREFILL_SAVED_SESSION_ID = "ocean_prefill_saved_session_id";
 
     public enum FilterCategory {
         ALL("All"),
@@ -146,6 +150,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         renderProviders();
 
         handleIncomingOAuthIntent(getIntent());
+        handleSavedSessionPrefillIntent(getIntent());
     }
 
     private void seedFromLegacyByokIfNeeded() {
@@ -711,7 +716,31 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             chooseLabel.setPadding(0, 0, 0, (int) (10 * density));
             sheet.addView(chooseLabel);
 
-            if (ProviderRegistry.ID_ROBLOX.equals(desc.id)) {
+            boolean isAntigravity = isAntigravityFamily(desc.id);
+            if (isAntigravity) {
+                Button agyBtn = createPrimaryButton("Connect via agy CLI Bridge", density);
+                agyBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    ProviderDescriptor cliDesc = ProviderRegistry.find(ProviderRegistry.ID_ANTIGRAVITY);
+                    connectViaOfficialCli(cliDesc != null ? cliDesc : desc);
+                });
+                sheet.addView(agyBtn);
+
+                Button geminiBtn = createSecondaryButton("Connect with Gemini API Key", density);
+                geminiBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    ProviderDescriptor geminiDesc = ProviderRegistry.find(ProviderRegistry.ID_GOOGLE);
+                    showApiKeyDialog(geminiDesc != null ? geminiDesc : desc, null);
+                });
+                sheet.addView(geminiBtn);
+
+                Button gwAdvBtn = createSecondaryButton("Try Ocean Gateway OAuth (Advanced)", density);
+                gwAdvBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    showGatewayFlow(desc);
+                });
+                sheet.addView(gwAdvBtn);
+            } else if (ProviderRegistry.ID_ROBLOX.equals(desc.id)) {
                 Button rbxQuick = createPrimaryButton("Quick Sign-In with Code (Rustudio Flow)", density);
                 rbxQuick.setOnClickListener(v -> { dialog.dismiss(); showRobloxQuickLoginDialog(); });
                 sheet.addView(rbxQuick);
@@ -724,6 +753,18 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 sheet.addView(directBtn);
             }
 
+            BrowserCookieVaultStore.SavedEntry savedMatch = !isAntigravity
+                    ? BrowserCookieVaultStore.findMatching(this, tmpl, desc.defaultBaseUrl)
+                    : null;
+            if (savedMatch != null) {
+                Button savedBtn = createPrimaryButton("Use Saved Browser Session (" + savedMatch.domain + ")", density);
+                savedBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    connectWithSavedBrowserSession(desc, tmpl, savedMatch);
+                });
+                sheet.addView(savedBtn);
+            }
+
             if (tmpl != null && !tmpl.mcpEndpoint.isEmpty()) {
                 Button mcpBtn = createSecondaryButton("Connect Official Remote MCP (OAuth 2.1)", density);
                 mcpBtn.setOnClickListener(v -> { dialog.dismiss(); openOfficialMcp(tmpl); });
@@ -731,7 +772,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             }
 
             if (tmpl != null && !tmpl.loginUrl.isEmpty() && !tmpl.verifyUrlCookie.isEmpty()) {
-                Button webViewBtn = tmplIsCustomWebViewOnly(tmpl)
+                Button webViewBtn = (tmplIsCustomWebViewOnly(tmpl) && savedMatch == null)
                         ? createPrimaryButton("Sign In via Built-In WebView", density)
                         : createSecondaryButton("Sign In via Built-In WebView", density);
                 webViewBtn.setOnClickListener(v -> {
@@ -747,7 +788,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 sheet.addView(subscription);
             }
 
-            if (desc.supports(AuthStrategy.OFFICIAL_CLI)) {
+            if (!isAntigravity && desc.supports(AuthStrategy.OFFICIAL_CLI)) {
                 Button cliBtn = createSecondaryButton("Connect via " + desc.officialCliName + " CLI Bridge", density);
                 cliBtn.setOnClickListener(v -> {
                     dialog.dismiss();
@@ -756,7 +797,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 sheet.addView(cliBtn);
             }
 
-            if (desc.supports(AuthStrategy.API_KEY)) {
+            if (!isAntigravity && desc.supports(AuthStrategy.API_KEY)) {
                 Button apiBtn = createSecondaryButton("Connect with API Key", density);
                 apiBtn.setOnClickListener(v -> {
                     dialog.dismiss();
@@ -1129,6 +1170,10 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
     }
 
     private void showAddCustomConnectionDialog() {
+        showAddCustomConnectionDialog(null);
+    }
+
+    private void showAddCustomConnectionDialog(@Nullable BrowserCookieVaultStore.SavedEntry prefill) {
         float density = getResources().getDisplayMetrics().density;
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -1155,26 +1200,83 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         sheet.addView(heading);
 
         TextView sub = new TextView(this);
-        sub.setText("Opens Login URL in Ocean's built-in WebView, verifies live, encrypts in Keystore, and registers tools on /mcp.");
+        sub.setText("Opens Login URL in Ocean's built-in WebView (or links a Saved Browser Session), verifies live, encrypts in Keystore, and registers tools on /mcp.");
         sub.setTextColor(getColor(R.color.ocean_muted));
         sub.setTextSize(12f);
         sub.setPadding(0, (int) (4 * density), 0, (int) (10 * density));
         sheet.addView(sub);
 
-        Field nameField = field("Service Name", "");
+        final String[] linkedSavedSessionId = {prefill != null ? prefill.id : null};
+        final String[] selectedMode = {ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE};
+
+        Field nameField = field("Service Name", prefill != null ? prefill.displayServiceName() : "");
         nameField.input.setHint("e.g. My Gateway / Vercel / HF");
-        sheet.addView(nameField.container);
 
-        Field loginField = field("Login URL (Built-In WebView)", "");
+        Field loginField = field("Login URL (Built-In WebView)", prefill != null
+                ? (prefill.loginUrl.isEmpty() ? prefill.origin : prefill.loginUrl) : "");
         loginField.input.setHint("https://service.example.com/login");
-        sheet.addView(loginField.container);
 
-        Field apiField = field("Base API / /v1 Endpoint URL (optional)", "");
+        Field apiField = field("Base API / /v1 Endpoint URL (optional)", prefill != null ? prefill.origin : "");
         apiField.input.setHint("https://api.example.com/v1");
-        sheet.addView(apiField.container);
 
-        Field verifyField = field("Verify URL (auto-defaults if blank)", "");
+        Field verifyField = field("Verify URL (auto-defaults if blank)", prefill != null
+                ? (prefill.currentUrl.isEmpty() ? prefill.origin : prefill.currentUrl) : "");
         verifyField.input.setHint("https://service.example.com/ or /v1/models");
+
+        Button mCookie = createSecondaryButton("WebView Cookie", density);
+        Button mApi = createSecondaryButton("Bearer / Key", density);
+        Button mPkce = createSecondaryButton("OAuth PKCE", density);
+        Runnable paintModes = () -> {
+            styleModeButton(mCookie, ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(selectedMode[0]));
+            styleModeButton(mApi, ProviderTemplateRegistry.AUTH_API_KEY.equals(selectedMode[0]));
+            styleModeButton(mPkce, ProviderTemplateRegistry.AUTH_OAUTH_PKCE.equals(selectedMode[0]));
+        };
+
+        TextView linkedHint = new TextView(this);
+        linkedHint.setTextColor(0xFF0F766E);
+        linkedHint.setTextSize(11f);
+        linkedHint.setPadding(0, (int) (4 * density), 0, (int) (6 * density));
+        if (prefill != null) {
+            linkedHint.setText("✓ Linked encrypted browser session: " + prefill.domain + " (no copy-paste needed)");
+            linkedHint.setVisibility(View.VISIBLE);
+        } else {
+            linkedHint.setVisibility(View.GONE);
+        }
+
+        // Saved Browser Sessions picker
+        List<BrowserCookieVaultStore.SavedEntry> savedSessions = BrowserCookieVaultStore.listAll(this);
+        if (!savedSessions.isEmpty()) {
+            TextView pickerLbl = new TextView(this);
+            pickerLbl.setText("SAVED BROWSER SESSIONS (TAP TO AUTO-FILL)");
+            pickerLbl.setTextColor(getColor(R.color.ocean_muted));
+            pickerLbl.setTextSize(10.5f);
+            pickerLbl.setTypeface(null, Typeface.BOLD);
+            pickerLbl.setPadding(0, (int) (4 * density), 0, (int) (6 * density));
+            sheet.addView(pickerLbl);
+
+            for (BrowserCookieVaultStore.SavedEntry entry : savedSessions) {
+                Button chip = createSecondaryButton(
+                        "● " + entry.domain + "  (" + entry.cookieCount + " cookies sealed)", density);
+                chip.setTextSize(11.5f);
+                chip.setOnClickListener(v -> {
+                    nameField.input.setText(entry.displayServiceName());
+                    loginField.input.setText(entry.loginUrl.isEmpty() ? entry.origin : entry.loginUrl);
+                    apiField.input.setText(entry.origin);
+                    verifyField.input.setText(entry.currentUrl.isEmpty() ? entry.origin : entry.currentUrl);
+                    selectedMode[0] = ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE;
+                    paintModes.run();
+                    linkedSavedSessionId[0] = entry.id;
+                    linkedHint.setText("✓ Linked encrypted browser session: " + entry.domain + " (no copy-paste needed)");
+                    linkedHint.setVisibility(View.VISIBLE);
+                });
+                sheet.addView(chip);
+            }
+        }
+
+        sheet.addView(linkedHint);
+        sheet.addView(nameField.container);
+        sheet.addView(loginField.container);
+        sheet.addView(apiField.container);
         sheet.addView(verifyField.container);
 
         TextView modeLbl = new TextView(this);
@@ -1185,12 +1287,8 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         modeLbl.setPadding(0, (int) (12 * density), 0, (int) (6 * density));
         sheet.addView(modeLbl);
 
-        final String[] selectedMode = {ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE};
         LinearLayout modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button mCookie = createSecondaryButton("WebView Cookie", density);
-        Button mApi = createSecondaryButton("Bearer / Key", density);
-        Button mPkce = createSecondaryButton("OAuth PKCE", density);
         LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(0, (int) (40 * density), 1f);
         mp.setMarginEnd((int) (6 * density));
         LinearLayout.LayoutParams mpLast = new LinearLayout.LayoutParams(0, (int) (40 * density), 1f);
@@ -1199,15 +1297,20 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         modeRow.addView(mPkce, mpLast);
         sheet.addView(modeRow);
 
-        Runnable paintModes = () -> {
-            styleModeButton(mCookie, ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(selectedMode[0]));
-            styleModeButton(mApi, ProviderTemplateRegistry.AUTH_API_KEY.equals(selectedMode[0]));
-            styleModeButton(mPkce, ProviderTemplateRegistry.AUTH_OAUTH_PKCE.equals(selectedMode[0]));
-        };
         paintModes.run();
         mCookie.setOnClickListener(v -> { selectedMode[0] = ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE; paintModes.run(); });
-        mApi.setOnClickListener(v -> { selectedMode[0] = ProviderTemplateRegistry.AUTH_API_KEY; paintModes.run(); });
-        mPkce.setOnClickListener(v -> { selectedMode[0] = ProviderTemplateRegistry.AUTH_OAUTH_PKCE; paintModes.run(); });
+        mApi.setOnClickListener(v -> {
+            selectedMode[0] = ProviderTemplateRegistry.AUTH_API_KEY;
+            linkedSavedSessionId[0] = null;
+            linkedHint.setVisibility(View.GONE);
+            paintModes.run();
+        });
+        mPkce.setOnClickListener(v -> {
+            selectedMode[0] = ProviderTemplateRegistry.AUTH_OAUTH_PKCE;
+            linkedSavedSessionId[0] = null;
+            linkedHint.setVisibility(View.GONE);
+            paintModes.run();
+        });
 
         CheckBox mirrorCb = new CheckBox(this);
         mirrorCb.setText("Mirror encrypted v2_gcm envelope to ~/auth.json (0600)");
@@ -1245,10 +1348,60 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 errText.setVisibility(View.VISIBLE);
                 return;
             }
-            OceanAuthJsonStore.setCookieMirrorEnabled(this, mirrorCb.isChecked());
+            boolean mirrorOptIn = mirrorCb.isChecked();
+            OceanAuthJsonStore.setCookieMirrorEnabled(this, mirrorOptIn);
             ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.createCustom(
                     name, loginUrl, apiUrl, verifyUrl, selectedMode[0]);
             ProviderTemplateRegistry.saveCustom(this, tmpl);
+
+            if (linkedSavedSessionId[0] != null
+                    && ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(tmpl.authMode)) {
+                String savedId = linkedSavedSessionId[0];
+                String decryptedCookie = BrowserCookieVaultStore.getDecryptedCookie(this, savedId);
+                if (decryptedCookie == null || decryptedCookie.trim().isEmpty()) {
+                    errText.setText("Saved browser session is missing or Keystore unavailable. Re-open in Built-In WebView.");
+                    errText.setVisibility(View.VISIBLE);
+                    return;
+                }
+                String vTarget = tmpl.preferredVerifyUrl(ProviderTemplateRegistry.VERIFY_COOKIE_SESSION);
+                if (vTarget.isEmpty()) vTarget = verifyUrl.isEmpty() ? apiUrl : verifyUrl;
+                final String finalVerify = vTarget;
+                saveBtn.setEnabled(false);
+                saveBtn.setText("Verifying saved session…");
+                errText.setVisibility(View.GONE);
+                new Thread(() -> {
+                    SessionCookieFallback.VerifyResult vr = SessionCookieFallback.verifyLive(
+                            finalVerify, decryptedCookie,
+                            ProviderTemplateRegistry.VERIFY_COOKIE_SESSION, "", "");
+                    runOnUiThread(() -> {
+                        if (!vr.ok) {
+                            saveBtn.setEnabled(true);
+                            saveBtn.setText("Save & Connect");
+                            errText.setText("✗ " + vr.message);
+                            errText.setVisibility(View.VISIBLE);
+                            return;
+                        }
+                        try {
+                            SessionCookieFallback.saveEncryptedConnection(
+                                    this, tmpl.id, tmpl.name, tmpl.apiBaseUrl,
+                                    finalVerify, decryptedCookie,
+                                    ProviderTemplateRegistry.VERIFY_COOKIE_SESSION,
+                                    mirrorOptIn);
+                            dialog.dismiss();
+                            renderProviders();
+                            OceanMcpHostService.notifyToolsChanged();
+                            Toast.makeText(this, tmpl.name + " connected using saved encrypted session", Toast.LENGTH_SHORT).show();
+                        } catch (SecurityException se) {
+                            saveBtn.setEnabled(true);
+                            saveBtn.setText("Save & Connect");
+                            errText.setText("✗ Keystore unavailable (fail-closed): " + se.getMessage());
+                            errText.setVisibility(View.VISIBLE);
+                        }
+                    });
+                }, "ocean-saved-session-custom-verify").start();
+                return;
+            }
+
             dialog.dismiss();
             renderProviders();
 
@@ -1412,14 +1565,19 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
 
         if (!authenticated) {
             String loginCmd = desc.officialCliName + " auth login";
-            if ("kimi".equals(desc.id)) loginCmd = "kimi login";
+            if (isAntigravityFamily(desc.id) || adapter instanceof AntigravityCliAdapter) {
+                loginCmd = ((AntigravityCliAdapter) adapter).loginCommand();
+            } else if ("kimi".equals(desc.id)) loginCmd = "kimi login";
             else if ("claude".equals(desc.id)) loginCmd = "claude login";
             else if ("codex".equals(desc.id)) loginCmd = "codex login";
 
+            String usageNote = (adapter instanceof AntigravityCliAdapter)
+                    ? "\nCheck quota with: agy usage --json"
+                    : "";
             OceanModal.create(this)
                     .setTitle("Authentication Required")
                     .setExplanation("The official '" + desc.officialCliName + "' CLI is installed, but no active account session was detected.")
-                    .setDetailsText("Open Ocean Terminal and run:\n  " + loginCmd + "\nThen tap Verify once login succeeds.")
+                    .setDetailsText("Open Ocean Terminal and run:\n  " + loginCmd + usageNote + "\nThen tap Verify once login succeeds.")
                     .setPositiveButton("Verify & Connect", v -> connectViaOfficialCli(desc))
                     .setNegativeButton("Cancel", null)
                     .show();
@@ -1444,6 +1602,14 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 System.currentTimeMillis()
         );
         QuotaSnapshot qs = quotaService.inspect(provisional);
+        if (adapter instanceof AntigravityCliAdapter) {
+            String usageRaw = ((AntigravityCliAdapter) adapter).fetchUsageJson();
+            if (usageRaw != null && !usageRaw.isEmpty()) {
+                String compact = usageRaw.replaceAll("\\s+", " ");
+                if (compact.length() > 140) compact = compact.substring(0, 140) + "…";
+                qs = QuotaSnapshot.unknown("agy usage --json: " + compact, "agy-cli");
+            }
+        }
         ProviderConnection connWithQuota = provisional.withQuota(qs);
         connectionStore.save(connWithQuota);
         renderProviders();
@@ -1487,11 +1653,99 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
     }
 
     private OfficialCliAdapter resolveCliAdapter(String providerId) {
-        if (ProviderRegistry.ID_ANTIGRAVITY.equals(providerId)) return antigravityCli;
+        if (isAntigravityFamily(providerId)) return antigravityCli;
         if (ProviderRegistry.ID_KIMI.equals(providerId)) return kimiCli;
         if (ProviderRegistry.ID_ANTHROPIC.equals(providerId)) return claudeCli;
         if (ProviderRegistry.ID_OPENAI.equals(providerId)) return codexCli;
         return null;
+    }
+
+    private static boolean isAntigravityFamily(@Nullable String providerId) {
+        return ProviderRegistry.ID_ANTIGRAVITY.equals(providerId)
+                || ProviderRegistry.ID_ANTIGRAVITY_IDE.equals(providerId)
+                || ProviderRegistry.ID_ANTIGRAVITY_20.equals(providerId);
+    }
+
+    private void handleSavedSessionPrefillIntent(@Nullable Intent intent) {
+        if (intent == null) return;
+        String savedId = intent.getStringExtra(EXTRA_PREFILL_SAVED_SESSION_ID);
+        if (savedId == null || savedId.trim().isEmpty()) return;
+        intent.removeExtra(EXTRA_PREFILL_SAVED_SESSION_ID);
+        BrowserCookieVaultStore.SavedEntry entry = BrowserCookieVaultStore.findById(this, savedId);
+        if (entry == null) {
+            Toast.makeText(this, "Saved browser session was deleted or unavailable.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // Check if saved domain matches an existing provider template first
+        for (ProviderTemplateRegistry.Template tmpl : ProviderTemplateRegistry.all(this)) {
+            if (isAntigravityFamily(tmpl.id)) continue;
+            if ((!tmpl.loginUrl.isEmpty() && BrowserCookieVaultStore.hostsMatch(entry.domain, tmpl.loginUrl))
+                    || (!tmpl.cookieApiBaseUrl.isEmpty() && BrowserCookieVaultStore.hostsMatch(entry.domain, tmpl.cookieApiBaseUrl))
+                    || (!tmpl.verifyUrlCookie.isEmpty() && BrowserCookieVaultStore.hostsMatch(entry.domain, tmpl.verifyUrlCookie))) {
+                ProviderDescriptor desc = ProviderRegistry.find(tmpl.id);
+                if (desc != null) {
+                    showProviderBottomSheet(desc);
+                    return;
+                }
+            }
+        }
+        showAddCustomConnectionDialog(entry);
+    }
+
+    private void connectWithSavedBrowserSession(ProviderDescriptor desc,
+                                                @Nullable ProviderTemplateRegistry.Template tmpl,
+                                                BrowserCookieVaultStore.SavedEntry saved) {
+        String decrypted = BrowserCookieVaultStore.getDecryptedCookie(this, saved.id);
+        if (decrypted == null || decrypted.trim().isEmpty()) {
+            Toast.makeText(this, "Saved session unavailable or Keystore locked.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        boolean hasTemplateCookieVerify = tmpl != null && !tmpl.verifyUrlCookie.isEmpty();
+        final String verifyTarget = hasTemplateCookieVerify
+                ? tmpl.verifyUrlCookie
+                : (!saved.currentUrl.isEmpty() ? saved.currentUrl : saved.origin);
+        final String apiBase = hasTemplateCookieVerify
+                ? tmpl.baseUrlFor(true)
+                : (!saved.currentUrl.isEmpty() ? saved.currentUrl : saved.origin);
+        final String jsonKey = hasTemplateCookieVerify ? tmpl.verifyJsonKey : "";
+        final String htmlMarker = hasTemplateCookieVerify ? tmpl.verifyHtmlMarker : "";
+        final boolean mirrorOptIn = OceanAuthJsonStore.isCookieMirrorEnabled(this);
+
+        Toast.makeText(this, "Verifying saved session for " + saved.domain + "…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            SessionCookieFallback.VerifyResult vr = SessionCookieFallback.verifyLive(
+                    verifyTarget, decrypted,
+                    ProviderTemplateRegistry.VERIFY_COOKIE_SESSION,
+                    jsonKey, htmlMarker);
+            runOnUiThread(() -> {
+                if (!vr.ok) {
+                    OceanModal.create(this)
+                            .setTitle(desc.title + " · Saved Session Rejected")
+                            .setExplanation("The saved browser session for " + saved.domain + " could not be verified live against " + verifyTarget + ".")
+                            .setInlineError(vr.message)
+                            .setPositiveButton("Open Built-In WebView", v -> {
+                                if (tmpl != null && !tmpl.loginUrl.isEmpty()) {
+                                    launchBuiltInWebViewAuth(tmpl);
+                                } else {
+                                    showAddCustomConnectionDialog(saved);
+                                }
+                            })
+                            .setNegativeButton("Dismiss", null)
+                            .show();
+                    return;
+                }
+                try {
+                    SessionCookieFallback.saveEncryptedConnection(
+                            this, desc.id, desc.title, apiBase, verifyTarget, decrypted,
+                            ProviderTemplateRegistry.VERIFY_COOKIE_SESSION, mirrorOptIn);
+                    Toast.makeText(this, desc.title + " connected via saved browser session", Toast.LENGTH_SHORT).show();
+                    renderProviders();
+                    OceanMcpHostService.notifyToolsChanged();
+                } catch (SecurityException se) {
+                    Toast.makeText(this, "Keystore unavailable (fail-closed): " + se.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "ocean-saved-session-template-verify").start();
     }
 
     // ==========================================
@@ -1650,6 +1904,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleIncomingOAuthIntent(intent);
+        handleSavedSessionPrefillIntent(intent);
     }
 
     private void handleIncomingOAuthIntent(Intent intent) {
@@ -1789,29 +2044,70 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         float density = getResources().getDisplayMetrics().density;
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (24 * density); layout.setPadding(pad, pad, pad, pad);
+        layout.setBackgroundResource(R.drawable.bottom_sheet_background);
+        int pad = (int) (20 * density);
+        layout.setPadding(pad, (int) (12 * density), pad, (int) (24 * density));
+
+        View handle = new View(this);
+        handle.setBackgroundResource(R.drawable.bottom_sheet_handle);
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams((int) (36 * density), (int) (4 * density));
+        hLp.gravity = Gravity.CENTER_HORIZONTAL;
+        hLp.bottomMargin = (int) (14 * density);
+        layout.addView(handle, hLp);
+
         TextView title = new TextView(this);
         title.setText(descriptor == null ? "Ocean Gateway" : "Connect " + descriptor.title);
-        title.setTextSize(20); title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(getColor(R.color.ocean_ink));
+        title.setTextSize(18f);
+        title.setTypeface(null, Typeface.BOLD);
         layout.addView(title);
+
         ProgressBar spinner = new ProgressBar(this);
-        layout.addView(spinner);
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        spLp.topMargin = (int) (12 * density);
+        layout.addView(spinner, spLp);
+
         TextView status = new TextView(this);
-        status.setText("Preparing the local runtime…"); status.setPadding(0, pad, 0, pad);
+        status.setText("Preparing the local runtime…");
+        status.setTextColor(getColor(R.color.ocean_muted));
+        status.setTextSize(13f);
+        status.setPadding(0, (int) (12 * density), 0, (int) (16 * density));
         layout.addView(status);
-        Button retry = createPrimaryButton("Retry", density); retry.setVisibility(View.GONE);
+
+        LinearLayout recoveryBox = new LinearLayout(this);
+        recoveryBox.setOrientation(LinearLayout.VERTICAL);
+        recoveryBox.setVisibility(View.GONE);
+        layout.addView(recoveryBox);
+
+        Button retry = createPrimaryButton("Retry", density);
+        retry.setVisibility(View.GONE);
         layout.addView(retry);
-        Dialog dialog = new Dialog(this); dialog.setContentView(layout);
+
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(layout);
         retry.setOnClickListener(v -> { dialog.dismiss(); showGatewayFlow(descriptor); });
         dialog.setOnCancelListener(v -> OceanGatewayManager.get(this).cancelAuthorization());
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawableResource(android.R.color.transparent);
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
         dialog.show();
-        if (dialog.getWindow() != null) dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        OceanGatewayManager.Listener listener = gatewayListener(dialog, status, spinner, retry);
+        OceanGatewayManager.Listener listener = gatewayListener(dialog, status, spinner, retry, recoveryBox, descriptor, density);
         if (descriptor == null) OceanGatewayManager.get(this).installAndStart(listener);
         else OceanGatewayManager.get(this).connect(descriptor, listener);
     }
 
     private OceanGatewayManager.Listener gatewayListener(Dialog dialog, TextView status, ProgressBar spinner, Button retry) {
+        return gatewayListener(dialog, status, spinner, retry, null, null, 2f);
+    }
+
+    private OceanGatewayManager.Listener gatewayListener(Dialog dialog, TextView status, ProgressBar spinner,
+                                                         Button retry, @Nullable LinearLayout recoveryBox,
+                                                         @Nullable ProviderDescriptor descriptor, float density) {
         return new OceanGatewayManager.Listener() {
             @Override public void progress(String message) { runOnUiThread(() -> {
                 if (status != null) status.setText(message);
@@ -1830,8 +2126,38 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             }); }
             @Override public void failed(String message) { runOnUiThread(() -> {
                 if (spinner != null) spinner.setVisibility(View.GONE);
-                if (status != null) status.setText(message);
-                else Toast.makeText(ProvidersConnectActivity.this, message, Toast.LENGTH_LONG).show();
+                boolean isProvision503 = message != null
+                        && (message.contains("503") || message.toLowerCase(java.util.Locale.ROOT).contains("provisioning"));
+                if (status != null) {
+                    if (isProvision503) {
+                        status.setText("Google Cloud Code Assist returned HTTP 503 (project provisioning not completed on this account).\n\n"
+                                + "Use the agy CLI bridge ('agy login --no-browser' + 'agy usage --json') or a Gemini API key instead:\n\n"
+                                + message);
+                    } else {
+                        status.setText(message);
+                    }
+                } else {
+                    Toast.makeText(ProvidersConnectActivity.this, message, Toast.LENGTH_LONG).show();
+                }
+                if (isProvision503 && recoveryBox != null && dialog != null) {
+                    recoveryBox.removeAllViews();
+                    recoveryBox.setVisibility(View.VISIBLE);
+                    Button agyRecovery = createPrimaryButton("Use agy CLI Bridge (Recommended)", density);
+                    agyRecovery.setOnClickListener(v -> {
+                        dialog.dismiss();
+                        ProviderDescriptor cliDesc = ProviderRegistry.find(ProviderRegistry.ID_ANTIGRAVITY);
+                        connectViaOfficialCli(cliDesc != null ? cliDesc : descriptor);
+                    });
+                    recoveryBox.addView(agyRecovery);
+
+                    Button keyRecovery = createSecondaryButton("Use Gemini API Key", density);
+                    keyRecovery.setOnClickListener(v -> {
+                        dialog.dismiss();
+                        ProviderDescriptor geminiDesc = ProviderRegistry.find(ProviderRegistry.ID_GOOGLE);
+                        showApiKeyDialog(geminiDesc != null ? geminiDesc : descriptor, null);
+                    });
+                    recoveryBox.addView(keyRecovery);
+                }
                 if (retry != null) retry.setVisibility(View.VISIBLE);
             }); }
         };

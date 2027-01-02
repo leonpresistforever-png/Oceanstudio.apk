@@ -23,11 +23,30 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:ellipsize="end"
             android:paddingStart="4dp"
+            android:singleLine="true"
             android:text="@string/browser"
             android:textColor="@color/ocean_ink"
             android:textSize="17sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/browser_cookie_saver_toggle"
+            android:layout_width="wrap_content"
+            android:layout_height="30dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/model_chip_background"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/browser_cookie_saver_off"
+            android:textColor="@color/ocean_muted"
+            android:textSize="10.5sp"
+            android:textStyle="bold"
+            android:typeface="monospace" />
 
         <ImageButton
             android:id="@+id/browser_menu"
@@ -202,6 +221,58 @@
             android:text="Mirror encrypted v2_gcm envelope to ~/auth.json (0600)"
             android:textColor="#FF8C9AA2"
             android:textSize="10.5sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/browser_cookie_saved_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#FF0C1816"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="7dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/browser_cookie_saved_text"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textColor="#FF2ED4A7"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/browser_cookie_saved_use_btn"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/primary_button_background"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:text="@string/browser_use_in_providers"
+            android:textColor="@color/ocean_background"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/browser_cookie_saved_dismiss_btn"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginStart="4dp"
+            android:clickable="true"
+            android:contentDescription="@string/back"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="×"
+            android:textColor="#FF8C9AA2"
+            android:textSize="16sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
     <FrameLayout

@@ -50,6 +50,19 @@ public final class AntigravityCliAdapter extends OfficialCliAdapter {
         return Collections.emptyList();
     }
 
+    public String loginCommand() {
+        return "agy login --no-browser";
+    }
+
+    /** Runs 'agy usage --json' and returns raw JSON output when available, or null honestly. */
+    public String fetchUsageJson() {
+        ExecutionResult res = executeSync(Arrays.asList("usage", "--json"), null, 8);
+        if (res.isSuccess() && res.stdout != null && res.stdout.trim().startsWith("{")) {
+            return res.stdout.trim();
+        }
+        return null;
+    }
+
     public void runHeadless(String prompt, StreamCallback callback) {
         executeStreaming(Arrays.asList("-p", prompt, "--output-format", "stream-json"), null, callback);
     }

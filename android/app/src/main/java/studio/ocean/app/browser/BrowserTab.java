@@ -17,6 +17,7 @@ public final class BrowserTab {
     public boolean locked;
     @Nullable public String isolatedProfileName;
     @Nullable public Bundle webState;
+    @Nullable public transient String lastAuthPageUrl;
 
     public BrowserTab(String url) {
         this(UUID.randomUUID().toString().substring(0, 8), url, "", false, false, false, null);

@@ -17,6 +17,13 @@
         android:id="@+id/browser_menu_save_session"
         android:title="@string/browser_save_session" />
     <item
+        android:id="@+id/browser_menu_cookie_saver"
+        android:checkable="true"
+        android:title="@string/browser_menu_cookie_saver" />
+    <item
+        android:id="@+id/browser_menu_manage_cookie_vault"
+        android:title="@string/browser_menu_manage_cookie_vault" />
+    <item
         android:id="@+id/browser_menu_open_private"
         android:title="@string/browser_open_private" />
     <item

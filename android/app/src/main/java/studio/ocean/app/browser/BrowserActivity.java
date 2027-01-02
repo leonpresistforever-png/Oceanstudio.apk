@@ -1,16 +1,22 @@
 package studio.ocean.app.browser;
 
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.SslErrorHandler;
@@ -25,6 +31,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
@@ -33,17 +40,23 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.PopupMenu;
+import java.net.URI;
+import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
+import studio.ocean.app.OceanModal;
 import studio.ocean.app.R;
 import studio.ocean.app.browser.core.NavigationPolicy;
 import studio.ocean.app.browser.normal.BrowserHistoryStore;
 import studio.ocean.app.browser.secure.SecureBrowserActivity;
+import studio.ocean.app.browser.storage.BrowserCookieVaultStore;
 import studio.ocean.app.browser.storage.SessionVault;
 import studio.ocean.app.providers.ProviderTemplateRegistry;
+import studio.ocean.app.providers.ProvidersConnectActivity;
 import studio.ocean.app.providers.auth.OceanAuthJsonStore;
 import studio.ocean.app.providers.auth.SessionCookieFallback;
 
@@ -51,7 +64,8 @@ import studio.ocean.app.providers.auth.SessionCookieFallback;
  * Normal persistent browser activity (PDF 4 & PDF 5).
  * Preserves persistent history in SQLite (BrowserHistoryStore), multi-tab state with PIN/biometric locking,
  * saved sessions in SessionVault, and standard browsing state.
- * Also supports opt-in Auth Session Capture mode using CookieManager + CredentialVault AES-256-GCM.
+ * Also supports opt-in Auth Session Capture mode and toggleable Encrypted Cookie Saver (default OFF)
+ * backed strictly by Android Keystore AES-256-GCM CredentialVault.
  *
  * CRITICAL RULE: Never wipes or collapses into ephemeral private mode.
  */
@@ -89,6 +103,12 @@ public final class BrowserActivity extends AppCompatActivity {
     private TextView authStatus;
     private Button authSaveBtn;
     private CheckBox authMirrorCb;
+    private TextView cookieSaverToggle;
+    private LinearLayout cookieSavedBar;
+    private TextView cookieSavedText;
+    private TextView cookieSavedUseBtn;
+    private TextView cookieSavedDismissBtn;
+    @Nullable private String lastSavedCookieEntryId;
     private boolean urlBarFocused;
     private boolean desktopSite;
 
@@ -161,6 +181,12 @@ public final class BrowserActivity extends AppCompatActivity {
         authStatus = findViewById(R.id.browser_auth_status);
         authSaveBtn = findViewById(R.id.browser_auth_save_btn);
         authMirrorCb = findViewById(R.id.browser_auth_mirror_cb);
+        cookieSaverToggle = findViewById(R.id.browser_cookie_saver_toggle);
+        cookieSavedBar = findViewById(R.id.browser_cookie_saved_bar);
+        cookieSavedText = findViewById(R.id.browser_cookie_saved_text);
+        cookieSavedUseBtn = findViewById(R.id.browser_cookie_saved_use_btn);
+        cookieSavedDismissBtn = findViewById(R.id.browser_cookie_saved_dismiss_btn);
+        updateCookieSaverToggleUi();
     }
 
     private void initAuthCaptureMode(@Nullable Intent intent) {
@@ -206,6 +232,21 @@ public final class BrowserActivity extends AppCompatActivity {
         findViewById(R.id.browser_nav_refresh).setOnClickListener(v -> webView.reload());
         findViewById(R.id.browser_nav_home).setOnClickListener(v -> navigateTo(BrowserUrlHelper.DEFAULT_HOME));
         findViewById(R.id.browser_menu).setOnClickListener(this::showBrowserMenu);
+        if (cookieSaverToggle != null) {
+            cookieSaverToggle.setOnClickListener(v -> onToggleCookieSaverClicked());
+        }
+        if (cookieSavedDismissBtn != null) {
+            cookieSavedDismissBtn.setOnClickListener(v -> {
+                if (cookieSavedBar != null) cookieSavedBar.setVisibility(View.GONE);
+            });
+        }
+        if (cookieSavedUseBtn != null) {
+            cookieSavedUseBtn.setOnClickListener(v -> {
+                if (lastSavedCookieEntryId != null && !lastSavedCookieEntryId.isEmpty()) {
+                    openSavedSessionInProviders(lastSavedCookieEntryId);
+                }
+            });
+        }
         tabBadge.setOnClickListener(v -> showTabSwitcher());
         findViewById(R.id.browser_error_retry).setOnClickListener(v -> {
             hideError();
@@ -265,6 +306,7 @@ public final class BrowserActivity extends AppCompatActivity {
             public void onPageStarted(String url) {
                 hideError();
                 updateUrlBar(url);
+                trackAuthPageIfApplicable(url);
             }
 
             @Override
@@ -274,11 +316,15 @@ public final class BrowserActivity extends AppCompatActivity {
                     currentTab().url = url;
                     updateUrlBar(url);
                     saveWebState();
+                    trackAuthPageIfApplicable(url);
                     if (historyStore != null && authCaptureId == null) {
                         historyStore.recordVisit(url, currentTab().title);
                     }
                     if (authCaptureId != null) {
                         handleAuthPageFinished(url);
+                    }
+                    if (BrowserCookieVaultStore.isEnabled(BrowserActivity.this)) {
+                        captureIfCookieSaverEnabled(url);
                     }
                 }
                 updateTabBadge();
@@ -452,6 +498,7 @@ public final class BrowserActivity extends AppCompatActivity {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.inflate(R.menu.menu_browser);
         menu.getMenu().findItem(R.id.browser_menu_desktop).setChecked(desktopSite);
+        menu.getMenu().findItem(R.id.browser_menu_cookie_saver).setChecked(BrowserCookieVaultStore.isEnabled(this));
         menu.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == R.id.browser_menu_desktop) {
@@ -459,6 +506,14 @@ public final class BrowserActivity extends AppCompatActivity {
                 currentTab().desktopSite = desktopSite;
                 applyDesktopMode();
                 webView.reload();
+                return true;
+            }
+            if (id == R.id.browser_menu_cookie_saver) {
+                onToggleCookieSaverClicked();
+                return true;
+            }
+            if (id == R.id.browser_menu_manage_cookie_vault) {
+                showManageSavedCookieVaultSheet();
                 return true;
             }
             if (id == R.id.browser_menu_share) {
@@ -503,6 +558,314 @@ public final class BrowserActivity extends AppCompatActivity {
             return false;
         });
         menu.show();
+    }
+
+    // ==============================================================
+    // Toggleable Encrypted Cookie Saver & Session Detector (default OFF)
+    // ==============================================================
+
+    private void updateCookieSaverToggleUi() {
+        if (cookieSaverToggle == null) return;
+        boolean on = BrowserCookieVaultStore.isEnabled(this);
+        cookieSaverToggle.setText(on ? R.string.browser_cookie_saver_on : R.string.browser_cookie_saver_off);
+        if (on) {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(16f * getResources().getDisplayMetrics().density);
+            bg.setColor(0xFF0E2923);
+            bg.setStroke((int) Math.max(1f, getResources().getDisplayMetrics().density), 0xFF2ED4A7);
+            cookieSaverToggle.setBackground(bg);
+            cookieSaverToggle.setTextColor(0xFF2ED4A7);
+        } else {
+            cookieSaverToggle.setBackgroundResource(R.drawable.model_chip_background);
+            cookieSaverToggle.setTextColor(getColor(R.color.ocean_muted));
+        }
+    }
+
+    private void onToggleCookieSaverClicked() {
+        if (BrowserCookieVaultStore.isEnabled(this)) {
+            BrowserCookieVaultStore.setEnabled(this, false);
+            updateCookieSaverToggleUi();
+            Toast.makeText(this, "Cookie Saver OFF — existing encrypted sessions kept until wiped", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        OceanModal.create(this)
+                .setTitle("Enable Encrypted Cookie Saver?")
+                .setExplanation("While ON, Ocean Browser automatically detects authenticated session cookies (and any OAuth client_id / client_secret params on auth redirects) and seals them strictly inside Android Keystore (AES-256-GCM) on your device.\n\n"
+                        + "• Plaintext cookies are never logged or shown in UI.\n"
+                        + "• Public/tracking-only cookies (_ga, _fbp, __cf_bm) are ignored.\n"
+                        + "• Optional 0600 ~/auth.json mirror is written ONLY if you opted in.\n"
+                        + "• Turning Cookie Saver OFF immediately stops new captures while keeping already-saved sessions encrypted until you wipe them.")
+                .setPositiveButton("Enable Cookie Saver", v -> {
+                    BrowserCookieVaultStore.setEnabled(this, true);
+                    updateCookieSaverToggleUi();
+                    Toast.makeText(this, "Cookie Saver ON (encrypted on-device only)", Toast.LENGTH_SHORT).show();
+                    String cur = webView != null ? webView.getUrl() : null;
+                    if (cur != null && !cur.isEmpty()) {
+                        captureIfCookieSaverEnabled(cur);
+                    }
+                })
+                .setNegativeButton("Keep OFF", null)
+                .show();
+    }
+
+    private void trackAuthPageIfApplicable(@Nullable String url) {
+        if (url == null || tabs.isEmpty()) return;
+        try {
+            URI u = URI.create(url.trim());
+            String path = u.getPath() == null ? "/" : u.getPath().toLowerCase(Locale.ROOT);
+            if (ProviderTemplateRegistry.isAuthPath(path)
+                    || path.contains("/authenticate")
+                    || path.contains("/signup")) {
+                currentTab().lastAuthPageUrl = url.trim();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void captureIfCookieSaverEnabled(@Nullable String url) {
+        if (url == null || !BrowserCookieVaultStore.isEnabled(this)) return;
+        String lower = url.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("https://") && !lower.startsWith("http://127.0.0.1:") && !lower.startsWith("http://localhost:")) {
+            return;
+        }
+        try {
+            String path = "";
+            try { path = URI.create(url.trim()).getPath(); } catch (Throwable ignored) {}
+            String origin = BrowserCookieVaultStore.extractOrigin(url);
+            String lastAuth = currentTab().lastAuthPageUrl;
+            boolean fromAuthTransition = lastAuth != null
+                    && BrowserCookieVaultStore.hostsMatch(lastAuth, url)
+                    && !ProviderTemplateRegistry.isAuthPath(path);
+
+            CookieManager cm = CookieManager.getInstance();
+            cm.flush();
+            String cPage = cm.getCookie(url);
+            String cOrigin = (!origin.isEmpty() && !origin.equals(url)) ? cm.getCookie(origin) : null;
+            String mergedCookies = SessionCookieFallback.mergeCookies(cOrigin, cPage);
+
+            String oauthMeta = BrowserCookieVaultStore.extractOAuthMetaFromUrl(url);
+            if (lastAuth != null) {
+                String fromAuthUrl = BrowserCookieVaultStore.extractOAuthMetaFromUrl(lastAuth);
+                oauthMeta = BrowserCookieVaultStore.mergeOAuthMeta(fromAuthUrl, oauthMeta);
+            }
+
+            BrowserCookieVaultStore.SaveResult res = BrowserCookieVaultStore.saveOrRotate(
+                    this,
+                    origin,
+                    lastAuth != null ? lastAuth : origin,
+                    url,
+                    mergedCookies,
+                    oauthMeta,
+                    fromAuthTransition
+            );
+            if (res.saved && res.entry != null) {
+                lastSavedCookieEntryId = res.entry.id;
+                showCookieSavedBanner(res.entry, res.rotated);
+            }
+            captureSessionJsonIfAuthEndpoint(url, origin, lastAuth != null ? lastAuth : origin);
+        } catch (SecurityException se) {
+            Toast.makeText(this, "Cookie Saver skipped: Keystore unavailable (fail-closed)", Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {}
+    }
+
+    private void captureSessionJsonIfAuthEndpoint(@NonNull String url, @NonNull String origin, @NonNull String loginUrl) {
+        if (!BrowserCookieVaultStore.isEnabled(this) || webView == null) return;
+        String path;
+        try {
+            URI u = URI.create(url.trim());
+            path = u.getPath() == null ? "" : u.getPath().toLowerCase(Locale.ROOT);
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (!path.equals("/api/auth/session") && !path.equals("/auth/session")) return;
+        webView.evaluateJavascript("(function(){try{return document.body?document.body.innerText:'';}catch(e){return '';}})()", raw -> {
+            if (!BrowserCookieVaultStore.isEnabled(BrowserActivity.this) || raw == null || raw.length() < 10 || raw.length() > 65536) return;
+            try {
+                String text = new org.json.JSONTokener(raw).nextValue().toString().trim();
+                if (!text.startsWith("{") || !text.endsWith("}")) return;
+                org.json.JSONObject obj = new org.json.JSONObject(text);
+                if (obj.length() == 0) return;
+                boolean hasAuthKey = obj.has("user") || obj.has("accessToken") || obj.has("access_token")
+                        || obj.has("session") || obj.has("token") || obj.has("client_id") || obj.has("client_secret");
+                if (!hasAuthKey) return;
+                org.json.JSONObject wrapper = new org.json.JSONObject().put("session_json", text);
+                if (obj.has("client_id")) wrapper.put("client_id", obj.optString("client_id", ""));
+                if (obj.has("client_secret")) wrapper.put("client_secret", obj.optString("client_secret", ""));
+                BrowserCookieVaultStore.SaveResult res = BrowserCookieVaultStore.saveOrRotate(
+                        BrowserActivity.this, origin, loginUrl, url, null, wrapper.toString(), true);
+                if (res.saved && res.entry != null) {
+                    lastSavedCookieEntryId = res.entry.id;
+                    showCookieSavedBanner(res.entry, res.rotated);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private void showCookieSavedBanner(@NonNull BrowserCookieVaultStore.SavedEntry entry, boolean rotated) {
+        if (cookieSavedBar == null || cookieSavedText == null) return;
+        String verb = rotated ? "↻ Updated encrypted session for " : "✓ Saved encrypted session for ";
+        String extra = entry.hasOAuthMeta ? " (+ OAuth meta)" : "";
+        cookieSavedText.setText(verb + entry.domain + extra);
+        cookieSavedBar.setVisibility(View.VISIBLE);
+    }
+
+    private void openSavedSessionInProviders(@NonNull String entryId) {
+        Intent i = new Intent(this, ProvidersConnectActivity.class);
+        i.putExtra(ProvidersConnectActivity.EXTRA_PREFILL_SAVED_SESSION_ID, entryId);
+        startActivity(i);
+    }
+
+    private void showManageSavedCookieVaultSheet() {
+        float density = getResources().getDisplayMetrics().density;
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackgroundResource(R.drawable.bottom_sheet_background);
+        int pad = (int) (20 * density);
+        sheet.setPadding(pad, (int) (12 * density), pad, (int) (24 * density));
+
+        View handle = new View(this);
+        handle.setBackgroundResource(R.drawable.bottom_sheet_handle);
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams((int) (36 * density), (int) (4 * density));
+        hLp.gravity = Gravity.CENTER_HORIZONTAL;
+        hLp.bottomMargin = (int) (14 * density);
+        sheet.addView(handle, hLp);
+
+        TextView title = new TextView(this);
+        title.setText("Saved Browser Sessions");
+        title.setTextColor(getColor(R.color.ocean_ink));
+        title.setTextSize(18f);
+        title.setTypeface(null, Typeface.BOLD);
+        sheet.addView(title);
+
+        boolean saverOn = BrowserCookieVaultStore.isEnabled(this);
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Cookie Saver: " + (saverOn ? "ON" : "OFF")
+                + " · Encrypted in Android Keystore (AES-256-GCM). Raw cookies are never shown.");
+        subtitle.setTextColor(getColor(R.color.ocean_muted));
+        subtitle.setTextSize(11.5f);
+        subtitle.setPadding(0, (int) (4 * density), 0, (int) (12 * density));
+        sheet.addView(subtitle);
+
+        Button toggleBtn = new Button(this);
+        toggleBtn.setAllCaps(false);
+        toggleBtn.setText(saverOn ? "Turn Cookie Saver OFF" : "Turn Cookie Saver ON");
+        toggleBtn.setBackgroundResource(saverOn ? R.drawable.button_secondary : R.drawable.primary_button_background);
+        toggleBtn.setTextColor(getColor(saverOn ? R.color.ocean_ink : R.color.ocean_background));
+        toggleBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            onToggleCookieSaverClicked();
+        });
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (44 * density));
+        tLp.bottomMargin = (int) (12 * density);
+        sheet.addView(toggleBtn, tLp);
+
+        List<BrowserCookieVaultStore.SavedEntry> entries = BrowserCookieVaultStore.listAll(this);
+        if (entries.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No encrypted browser sessions saved yet.");
+            empty.setTextColor(getColor(R.color.ocean_muted));
+            empty.setTextSize(13f);
+            empty.setPadding(0, (int) (8 * density), 0, (int) (14 * density));
+            sheet.addView(empty);
+        } else {
+            SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
+            for (BrowserCookieVaultStore.SavedEntry e : entries) {
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setBackgroundResource(R.drawable.auth_field_background);
+                int cp = (int) (12 * density);
+                card.setPadding(cp, cp, cp, cp);
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                cLp.bottomMargin = (int) (10 * density);
+
+                TextView dom = new TextView(this);
+                dom.setText(e.domain + (e.hasOAuthMeta ? "  [OAuth Meta]" : "") + (e.hasSessionJson ? "  [Session JSON]" : ""));
+                dom.setTextColor(getColor(R.color.ocean_ink));
+                dom.setTextSize(13.5f);
+                dom.setTypeface(null, Typeface.BOLD);
+                card.addView(dom);
+
+                TextView meta = new TextView(this);
+                String loginStr = e.loginUrl.isEmpty() ? e.origin : e.loginUrl;
+                String ts = e.capturedAtMs > 0 ? fmt.format(new Date(e.capturedAtMs)) : "unknown";
+                meta.setText("Login: " + loginStr + "\nSaved: " + ts + " · " + e.cookieCount + " cookies (values sealed)");
+                meta.setTextColor(getColor(R.color.ocean_muted));
+                meta.setTextSize(11f);
+                meta.setPadding(0, (int) (3 * density), 0, (int) (8 * density));
+                card.addView(meta);
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+
+                Button useBtn = new Button(this);
+                useBtn.setAllCaps(false);
+                useBtn.setText("Use in Providers");
+                useBtn.setTextSize(11.5f);
+                useBtn.setBackgroundResource(R.drawable.primary_button_background);
+                useBtn.setTextColor(getColor(R.color.ocean_background));
+                useBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    openSavedSessionInProviders(e.id);
+                });
+                LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(0, (int) (36 * density), 1f);
+                uLp.setMarginEnd((int) (6 * density));
+                row.addView(useBtn, uLp);
+
+                Button delBtn = new Button(this);
+                delBtn.setAllCaps(false);
+                delBtn.setText("Delete");
+                delBtn.setTextSize(11.5f);
+                delBtn.setBackgroundResource(R.drawable.button_secondary);
+                delBtn.setTextColor(0xFFEF4444);
+                delBtn.setOnClickListener(v -> {
+                    BrowserCookieVaultStore.delete(this, e.id);
+                    Toast.makeText(this, "Deleted saved session for " + e.domain, Toast.LENGTH_SHORT).show();
+                    dialog.dismiss();
+                    showManageSavedCookieVaultSheet();
+                });
+                row.addView(delBtn, new LinearLayout.LayoutParams(0, (int) (36 * density), 0.7f));
+                card.addView(row);
+
+                sheet.addView(card, cLp);
+            }
+
+            Button wipeBtn = new Button(this);
+            wipeBtn.setAllCaps(false);
+            wipeBtn.setText("Wipe All Saved Sessions");
+            wipeBtn.setBackgroundResource(R.drawable.button_secondary);
+            wipeBtn.setTextColor(0xFFEF4444);
+            wipeBtn.setOnClickListener(v -> {
+                BrowserCookieVaultStore.wipeAll(this);
+                if (cookieSavedBar != null) cookieSavedBar.setVisibility(View.GONE);
+                Toast.makeText(this, "All saved encrypted browser sessions wiped", Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+            });
+            LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (44 * density));
+            wLp.bottomMargin = (int) (8 * density);
+            sheet.addView(wipeBtn, wLp);
+        }
+
+        Button closeBtn = new Button(this);
+        closeBtn.setAllCaps(false);
+        closeBtn.setText("Close");
+        closeBtn.setBackgroundResource(R.drawable.button_secondary);
+        closeBtn.setTextColor(getColor(R.color.ocean_ink));
+        closeBtn.setOnClickListener(v -> dialog.dismiss());
+        sheet.addView(closeBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (44 * density)));
+
+        scroll.addView(sheet);
+        dialog.setContentView(scroll);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawableResource(android.R.color.transparent);
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dialog.show();
     }
 
     /**
@@ -1024,6 +1387,7 @@ public final class BrowserActivity extends AppCompatActivity {
         super.onResume();
         webView.onResume();
         CookieManager.getInstance().flush();
+        updateCookieSaverToggleUi();
     }
 
     @Override

@@ -256,12 +256,82 @@ public final class ProviderExecutionEngine {
                     return;
                 }
 
+                // WebView cookie / saved browser session / verified bearer session connections
+                boolean isSessionRef = conn.credentialRef != null
+                        && (conn.credentialRef.startsWith("fallback_session_")
+                        || conn.credentialRef.startsWith("browser_saved_cookie_"));
+                boolean isCookieScope = conn.scopes != null && conn.scopes.contains("session:cookie");
+                boolean isBearerSessionScope = conn.scopes != null && conn.scopes.contains("session:bearer");
+                if (isSessionRef || isCookieScope || isBearerSessionScope) {
+                    String cred = conn.credentialRef != null ? credentialVault.retrieve(conn.credentialRef) : null;
+                    if (cred == null || cred.isEmpty()) {
+                        throw new IOException("No encrypted session found in vault; reconnect required");
+                    }
+                    studio.ocean.app.providers.ProviderTemplateRegistry.Template tmpl =
+                            studio.ocean.app.providers.ProviderTemplateRegistry.find(context, conn.providerId);
+                    String method = isCookieScope
+                            ? studio.ocean.app.providers.ProviderTemplateRegistry.VERIFY_COOKIE_SESSION
+                            : studio.ocean.app.providers.ProviderTemplateRegistry.VERIFY_BEARER_API;
+                    String verifyUrl = tmpl != null ? tmpl.preferredVerifyUrl(method) : "";
+                    if (verifyUrl == null || verifyUrl.trim().isEmpty()) {
+                        verifyUrl = conn.baseUrl != null ? conn.baseUrl.trim() : "";
+                    }
+                    String vJsonKey = tmpl != null ? tmpl.verifyJsonKey : "";
+                    String vHtmlMarker = tmpl != null ? tmpl.verifyHtmlMarker : "";
+                    studio.ocean.app.providers.auth.SessionCookieFallback.VerifyResult vr =
+                            studio.ocean.app.providers.auth.SessionCookieFallback.verifyLive(
+                                    verifyUrl, cred, method, vJsonKey, vHtmlMarker);
+                    if (!vr.ok) {
+                        throw new IOException(vr.message);
+                    }
+                    mainHandler.post(callback::onSuccess);
+                    return;
+                }
+
                 // API_KEY or CUSTOM_ENDPOINT
                 String apiKey = conn.credentialRef != null ? credentialVault.retrieve(conn.credentialRef) : "";
                 if (apiKey == null || apiKey.isEmpty()) {
                     throw new IOException("API key is not configured");
                 }
-                OceanModelConfig config = new OceanModelConfig(conn.providerId, conn.selectedModel, apiKey, conn.baseUrl);
+                studio.ocean.app.providers.ProviderTemplateRegistry.Template tmpl =
+                        studio.ocean.app.providers.ProviderTemplateRegistry.find(context, conn.providerId);
+                boolean isNonLlmToolProvider = "cloudflare".equals(conn.providerId)
+                        || "vercel".equals(conn.providerId)
+                        || "roblox".equals(conn.providerId)
+                        || "github".equals(conn.providerId)
+                        || "cohere".equals(conn.providerId);
+                if (isNonLlmToolProvider && tmpl != null && !tmpl.verifyUrlBearer.isEmpty()) {
+                    String headerName = (tmpl.apiKeyHeader != null && !tmpl.apiKeyHeader.isEmpty())
+                            ? tmpl.apiKeyHeader : "Authorization";
+                    if ("Authorization".equalsIgnoreCase(headerName)) {
+                        studio.ocean.app.providers.auth.SessionCookieFallback.VerifyResult vr =
+                                studio.ocean.app.providers.auth.SessionCookieFallback.verifyLive(
+                                        tmpl.verifyUrlBearer, apiKey,
+                                        studio.ocean.app.providers.ProviderTemplateRegistry.VERIFY_BEARER_API,
+                                        tmpl.verifyJsonKey, "");
+                        if (!vr.ok) throw new IOException(vr.message);
+                    } else {
+                        java.net.HttpURLConnection http = (java.net.HttpURLConnection) new URL(tmpl.verifyUrlBearer).openConnection();
+                        http.setInstanceFollowRedirects(false);
+                        http.setConnectTimeout(10000);
+                        http.setReadTimeout(12000);
+                        http.setRequestProperty(headerName, apiKey);
+                        int code = http.getResponseCode();
+                        http.disconnect();
+                        if (code < 200 || code >= 300) {
+                            throw new IOException("Rejected by server (HTTP " + code + ")");
+                        }
+                    }
+                    mainHandler.post(callback::onSuccess);
+                    return;
+                }
+                String configProvider = conn.providerId;
+                if (!"google".equals(configProvider) && !"anthropic".equals(configProvider)
+                        && !"openai".equals(configProvider) && !"custom".equals(configProvider)
+                        && !"local".equals(configProvider) && !"gateway".equals(configProvider)) {
+                    configProvider = "custom";
+                }
+                OceanModelConfig config = new OceanModelConfig(configProvider, conn.selectedModel, apiKey, conn.baseUrl);
                 new OceanAgentConversation(config.provider, config.model).testConnection(body -> sendHttp(config, body, 15));
                 mainHandler.post(callback::onSuccess);
             } catch (Exception e) {

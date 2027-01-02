@@ -75,4 +75,9 @@
     <string name="browser_download_quarantine_msg">File %1$s downloaded in private quarantine. Save to device Downloads?</string>
     <string name="browser_save_to_downloads">Save to Downloads</string>
     <string name="browser_discard_download">Discard</string>
+    <string name="browser_cookie_saver_off">Cookie Saver: OFF</string>
+    <string name="browser_cookie_saver_on">Cookie Saver: ON</string>
+    <string name="browser_menu_cookie_saver">Cookie Saver (encrypted)</string>
+    <string name="browser_menu_manage_cookie_vault">Manage / Wipe Saved Sessions</string>
+    <string name="browser_use_in_providers">Use in Providers</string>
 </resources>
