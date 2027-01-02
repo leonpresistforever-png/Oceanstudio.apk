@@ -20,10 +20,18 @@ test("wrangler.jsonc binds SQLite-backed OceanMcpSession Durable Object", () => 
 test("relay source enforces SHA-256 bearer auth, timing-safe compare, CORS, revoke, and WS forwarding", () => {
   const src = fs.readFileSync(srcPath, "utf8");
   assert.match(src, /PROTOCOL_VERSION\s*=\s*"2025-03-26"/);
+  assert.match(src, /SUPPORTED_PROTOCOL_VERSIONS/);
   assert.match(src, /SESSION_ID_RE\s*=\s*\/\^\[A-Za-z0-9_-\]\{24,64\}\$\//);
   assert.match(src, /sha256Hex/);
   assert.match(src, /timingSafeEqualHex/);
   assert.match(src, /acceptWebSocket\(server,\s*\["device"\]\)/);
+  assert.match(src, /setWebSocketAutoResponse/);
+  assert.match(src, /webSocketError/);
+  assert.match(src, /Access-Control-Expose-Headers.*Mcp-Session-Id/);
+  assert.match(src, /X-Ocean-Token/);
+  assert.match(src, /api\/sessions.*\/status/);
+  assert.match(src, /text\/event-stream/);
+  assert.match(src, /-32700/);
   assert.match(src, /type:\s*"rpc"/);
   assert.match(src, /msg\.type\s*===\s*"rpc_result"/);
   assert.match(src, /clearSession\(\)/);

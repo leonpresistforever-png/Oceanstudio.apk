@@ -143,7 +143,7 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         statusText = label("Stopped", 16f, TEXT_PRIMARY);
         statusText.setTypeface(null, Typeface.BOLD);
         statusRow.addView(statusText, new LinearLayout.LayoutParams(0, -2, 1f));
-        int initTools = 16 + ProviderTemplateRegistry.listConnectedTools(this).size();
+        int initTools = OceanMcpHostService.BUILTIN_TOOL_COUNT + ProviderTemplateRegistry.listConnectedTools(this).size();
         reqCountText = label("0 reqs · " + initTools + " tools", 11f, TEXT_MUTED);
         reqCountText.setTypeface(Typeface.MONOSPACE);
         statusRow.addView(reqCountText);
@@ -169,8 +169,10 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         epBox.setBackground(box(BG_CONSOLE, 12, STROKE_SUBTLE));
         urlText = label("HTTPS URL  —", 12f, ACCENT_MINT);
         urlText.setTypeface(Typeface.MONOSPACE);
+        urlText.setTextIsSelectable(true);
         tokenText = label("Bearer     —", 11f, TEXT_MUTED);
         tokenText.setTypeface(Typeface.MONOSPACE);
+        tokenText.setTextIsSelectable(true);
         tokenText.setPadding(0, dp(4), 0, 0);
         epBox.addView(urlText);
         epBox.addView(tokenText);
@@ -185,11 +187,14 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         copyTok.setOnClickListener(v -> copy("Ocean MCP Token", service == null ? "" : service.getBearerToken()));
         Button copyCfg = chipBtn("Copy JSON", false, ACCENT_MINT);
         copyCfg.setOnClickListener(v -> copy("Ocean MCP Config", service == null ? "{}" : service.buildClientConfigJson()));
-        LinearLayout.LayoutParams third = new LinearLayout.LayoutParams(0, dp(36), 1f);
-        third.rightMargin = dp(6);
-        copyRow.addView(copyUrl, third);
-        copyRow.addView(copyTok, third);
-        copyRow.addView(copyCfg, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        Button copyCurl = chipBtn("Copy cURL", false, 0);
+        copyCurl.setOnClickListener(v -> copy("Ocean MCP cURL", service == null ? "" : service.buildCurlSnippet()));
+        LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+        copyLp.rightMargin = dp(5);
+        copyRow.addView(copyUrl, copyLp);
+        copyRow.addView(copyTok, copyLp);
+        copyRow.addView(copyCfg, copyLp);
+        copyRow.addView(copyCurl, new LinearLayout.LayoutParams(0, dp(36), 1f));
         hero.addView(copyRow);
         root.addView(hero);
         root.addView(space(12));
@@ -234,13 +239,13 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         root.addView(space(6));
         LinearLayout cfCard = cardBox();
         cfCard.addView(label("Cloudflare Worker Relay URL (Durable Object)", 13f, TEXT_PRIMARY));
-        cfCard.addView(label("Leave blank to auto-install cloudflared in-app (SHA-256 verified from Ocean packages, no terminal needed) for instant *.trycloudflare.com HTTPS.", 11f, TEXT_MUTED));
+        cfCard.addView(label("Pre-connected to your live Cloudflare Worker relay. Clear this field only if you prefer auto-installed cloudflared (*.trycloudflare.com).", 11f, TEXT_MUTED));
         cfCard.addView(space(8));
         LinearLayout relayRow = new LinearLayout(this);
         relayRow.setGravity(Gravity.CENTER_VERTICAL);
-        relayUrlInput = darkInput("https://ocean-mcp-relay.<account>.workers.dev");
+        relayUrlInput = darkInput(OceanMcpHostService.DEFAULT_CLOUDFLARE_RELAY_URL);
         String savedRelay = getSharedPreferences("ocean_mcp_host", MODE_PRIVATE).getString("relay_url", "");
-        relayUrlInput.setText(savedRelay);
+        relayUrlInput.setText(savedRelay.isEmpty() ? OceanMcpHostService.DEFAULT_CLOUDFLARE_RELAY_URL : savedRelay);
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, -2, 1f);
         rLp.rightMargin = dp(8);
         relayRow.addView(relayUrlInput, rLp);
@@ -403,7 +408,7 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         if (url.isEmpty()) {
             relayProbeText.setVisibility(View.VISIBLE);
             relayProbeText.setTextColor(ACCENT_AMBER);
-            relayProbeText.setText("Enter your https://ocean-mcp-relay.<account>.workers.dev URL (or leave blank to use auto-installed cloudflared).");
+            relayProbeText.setText("Enter " + OceanMcpHostService.DEFAULT_CLOUDFLARE_RELAY_URL + " (or leave blank to use auto-installed cloudflared).");
             return;
         }
         relayProbeText.setVisibility(View.VISIBLE);
@@ -451,7 +456,7 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
 
         int toolCount = service != null
                 ? service.getTotalToolCount()
-                : (16 + ProviderTemplateRegistry.listConnectedTools(this).size());
+                : (OceanMcpHostService.BUILTIN_TOOL_COUNT + ProviderTemplateRegistry.listConnectedTools(this).size());
 
         if (service == null || !service.isRunning()) {
             if (installing) {

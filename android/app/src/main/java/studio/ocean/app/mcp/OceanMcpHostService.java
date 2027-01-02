@@ -58,10 +58,14 @@ import studio.ocean.app.render.OceanViewportActivity;
  */
 public final class OceanMcpHostService extends Service {
     public static final String PROTOCOL_VERSION = "2025-03-26";
+    public static final String DEFAULT_CLOUDFLARE_RELAY_URL = "https://ocean-mcp-relay.effectcraft-mcp.workers.dev";
+    public static final int BUILTIN_TOOL_COUNT = 17;
     public static final int DEFAULT_PORT = 8787;
     public static final String ACTION_STOP = "studio.ocean.app.mcp.STOP_HOST";
     private static final String CHANNEL_ID = "ocean_mcp_host";
     private static final int NOTIF_ID = 787;
+    private static final int MAX_OUTPUT_BYTES = 512 * 1024;
+    private static final String[] SUPPORTED_PROTOCOLS = new String[]{"2025-06-18", "2025-03-26", "2024-11-05"};
     private static final Pattern TRY_CF_PATTERN = Pattern.compile("https://[a-z0-9-]+\\.trycloudflare\\.com", Pattern.CASE_INSENSITIVE);
 
     private static volatile OceanMcpHostService instance;
@@ -147,7 +151,8 @@ public final class OceanMcpHostService extends Service {
     public String getInstallStage() { return installStage; }
     public boolean isCloudflaredInstalled() { return CloudflaredInstaller.isInstalled(this); }
     public String getCloudflaredVersion() { return CloudflaredInstaller.getInstalledVersion(this); }
-    public int getTotalToolCount() { return 16 + ProviderTemplateRegistry.listConnectedTools(this).size(); }
+    public boolean isRelayConnected() { return relayClient != null && relayClient.isConnected(); }
+    public int getTotalToolCount() { return BUILTIN_TOOL_COUNT + ProviderTemplateRegistry.listConnectedTools(this).size(); }
     public List<String> getRecentLogs() {
         synchronized (logs) { return new ArrayList<>(logs); }
     }
@@ -159,7 +164,7 @@ public final class OceanMcpHostService extends Service {
     }
 
     public synchronized void startHost(boolean startCloudflareTunnel, String namedTunnelToken, String mode) {
-        startHost(startCloudflareTunnel, namedTunnelToken, "", mode);
+        startHost(startCloudflareTunnel, namedTunnelToken, startCloudflareTunnel ? DEFAULT_CLOUDFLARE_RELAY_URL : "", mode);
     }
 
     public synchronized void startHost(boolean startCloudflareTunnel, String namedTunnelToken, String cfRelayUrl, String mode) {
@@ -176,11 +181,11 @@ public final class OceanMcpHostService extends Service {
         byte[] rawTok = new byte[24];
         new SecureRandom().nextBytes(rawTok);
         bearerToken = Base64.encodeToString(rawTok, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
-        byte[] rawSid = new byte[18];
+        byte[] rawSid = new byte[24];
         new SecureRandom().nextBytes(rawSid);
         sessionId = Base64.encodeToString(rawSid, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
         relayBaseUrl = cleanRelay;
-        publicUrl = "";
+        publicUrl = cleanRelay.isEmpty() ? "" : (trimTrailingSlash(cleanRelay) + "/mcp/" + sessionId);
         requestCount = 0;
         running = true;
         cancelCloudflaredInstall = false;
@@ -209,7 +214,7 @@ public final class OceanMcpHostService extends Service {
         if (rc != null) {
             String revokeUrl = rc.getRevokeUrl();
             rc.close();
-            if (!revokeTok.isEmpty()) {
+            if (!revokeTok.isEmpty() && !revokeUrl.isEmpty()) {
                 pool.execute(() -> {
                     try {
                         java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(revokeUrl).openConnection();
@@ -243,12 +248,29 @@ public final class OceanMcpHostService extends Service {
         try {
             String url = publicUrl.isEmpty() ? getLocalUrl() : publicUrl;
             JSONObject headers = new JSONObject().put("Authorization", "Bearer " + bearerToken);
-            JSONObject ocean = new JSONObject().put("url", url).put("headers", headers);
+            JSONObject ocean = new JSONObject()
+                    .put("type", "streamable-http")
+                    .put("url", url)
+                    .put("headers", headers);
             JSONObject servers = new JSONObject().put("ocean", ocean);
             return new JSONObject().put("mcpServers", servers).toString(2);
         } catch (Throwable t) {
             return "{}";
         }
+    }
+
+    public String buildCurlSnippet() {
+        String url = publicUrl.isEmpty() ? getLocalUrl() : publicUrl;
+        return "curl -sS -X POST \"" + url + "\" "
+                + "-H \"Content-Type: application/json\" "
+                + "-H \"Authorization: Bearer " + bearerToken + "\" "
+                + "-d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}'";
+    }
+
+    private static String trimTrailingSlash(String s) {
+        String out = s;
+        while (out.endsWith("/")) out = out.substring(0, out.length() - 1);
+        return out;
     }
 
     private void addLog(String msg) {
@@ -629,21 +651,34 @@ public final class OceanMcpHostService extends Service {
         return MessageDigest.isEqual(a, b);
     }
 
+    private static String negotiateProtocolVersion(String requested) {
+        if (requested != null && !requested.isEmpty()) {
+            for (String v : SUPPORTED_PROTOCOLS) {
+                if (v.equals(requested)) return v;
+            }
+        }
+        return PROTOCOL_VERSION;
+    }
+
     private JSONObject handleRpc(JSONObject req) {
-        Object id = req.opt("id");
+        boolean hasId = req.has("id") && !req.isNull("id");
+        Object id = hasId ? req.opt("id") : null;
         String method = req.optString("method");
         JSONObject params = req.optJSONObject("params");
         if (params == null) params = new JSONObject();
-        if ("notifications/initialized".equals(method) || "initialized".equals(method)) return null;
+        if (method.startsWith("notifications/") || "initialized".equals(method) || (!hasId && !method.isEmpty())) {
+            return null;
+        }
         try {
             JSONObject resp = new JSONObject().put("jsonrpc", "2.0").put("id", id == null ? JSONObject.NULL : id);
             if ("initialize".equals(method)) {
+                String negotiated = negotiateProtocolVersion(params.optString("protocolVersion", PROTOCOL_VERSION));
                 return resp.put("result", new JSONObject()
-                        .put("protocolVersion", PROTOCOL_VERSION)
+                        .put("protocolVersion", negotiated)
                         .put("capabilities", new JSONObject()
                                 .put("tools", new JSONObject().put("listChanged", true))
-                                .put("resources", new JSONObject())
-                                .put("prompts", new JSONObject()))
+                                .put("resources", new JSONObject().put("listChanged", false))
+                                .put("prompts", new JSONObject().put("listChanged", false)))
                         .put("serverInfo", new JSONObject().put("name", "ocean-mcp-host").put("version", "1.1.0")));
             }
             if ("ping".equals(method)) return resp.put("result", new JSONObject());
@@ -658,10 +693,48 @@ public final class OceanMcpHostService extends Service {
                 }
                 return resp.put("result", new JSONObject().put("resources", res));
             }
+            if ("resources/read".equals(method)) {
+                String uri = params.optString("uri");
+                if (uri.startsWith("ocean://library/")) {
+                    String assetId = uri.substring("ocean://library/".length());
+                    JSONObject item = new OceanLibraryStore(this).get(assetId);
+                    if (item == null) {
+                        return resp.put("error", new JSONObject().put("code", -32002).put("message", "Resource not found: " + uri));
+                    }
+                    File f = new File(item.optString("path"));
+                    String mime = "2d-texture".equals(item.optString("category")) ? "image/png" : "application/octet-stream";
+                    JSONObject content = new JSONObject().put("uri", uri).put("mimeType", mime);
+                    if (f.isFile()) {
+                        byte[] raw = readFileBytes(f);
+                        if (mime.startsWith("text/") || f.getName().endsWith(".luau") || f.getName().endsWith(".json")) {
+                            content.put("text", new String(raw, StandardCharsets.UTF_8));
+                        } else {
+                            content.put("blob", Base64.encodeToString(raw, Base64.NO_WRAP));
+                        }
+                    } else {
+                        content.put("text", item.toString(2));
+                    }
+                    return resp.put("result", new JSONObject().put("contents", new JSONArray().put(content)));
+                }
+                return resp.put("error", new JSONObject().put("code", -32002).put("message", "Unsupported resource URI: " + uri));
+            }
             if ("prompts/list".equals(method)) {
                 return resp.put("result", new JSONObject().put("prompts", new JSONArray()
                         .put(new JSONObject().put("name", "ocean_vfx_workflow")
                                 .put("description", "Inspect Ocean capabilities, bake 2D/3D VFX in batch, save to Library, and inspect live Viewport screenshots."))));
+            }
+            if ("prompts/get".equals(method)) {
+                String pName = params.optString("name");
+                if ("ocean_vfx_workflow".equals(pName)) {
+                    return resp.put("result", new JSONObject()
+                            .put("description", "Ocean Studio VFX & Terminal Workflow")
+                            .put("messages", new JSONArray().put(new JSONObject()
+                                    .put("role", "user")
+                                    .put("content", new JSONObject()
+                                            .put("type", "text")
+                                            .put("text", "Start by calling ocean_capabilities to inspect available terminal, Flare VFX, Asset Library, Viewport, and connected provider tools. Use ocean_exec_batch for multi-step commands, save outputs to the Library, and verify visuals with ocean_viewport_render + ocean_viewport_screenshot.")))));
+                }
+                return resp.put("error", new JSONObject().put("code", -32602).put("message", "Prompt not found: " + pName));
             }
             if ("tools/call".equals(method)) {
                 String name = params.optString("name");
@@ -690,11 +763,16 @@ public final class OceanMcpHostService extends Service {
             JSONObject out = new JSONObject()
                     .put("server", "ocean-mcp-host")
                     .put("protocolVersion", PROTOCOL_VERSION)
+                    .put("supportedProtocolVersions", new JSONArray(SUPPORTED_PROTOCOLS))
                     .put("prefix", paths.prefix().getAbsolutePath())
                     .put("home", paths.home().getAbsolutePath())
                     .put("libraryDir", lib.root().getAbsolutePath())
                     .put("approvalMode", approvalMode)
                     .put("batchApproved", batchApproved)
+                    .put("builtinToolCount", BUILTIN_TOOL_COUNT)
+                    .put("relayBaseUrl", relayBaseUrl)
+                    .put("publicMcpUrl", publicUrl)
+                    .put("relayConnected", isRelayConnected())
                     .put("viewportAvailable", true)
                     .put("cloudflaredInstalled", cfReady)
                     .put("cloudflaredVersion", cfReady ? CloudflaredInstaller.getInstalledVersion(this) : "")
@@ -705,7 +783,10 @@ public final class OceanMcpHostService extends Service {
         }
 
         if ("ocean_approval_status".equals(name)) {
-            return textResult(new JSONObject().put("mode", approvalMode).put("batchAllowed", batchApproved), false);
+            return textResult(new JSONObject()
+                    .put("mode", approvalMode)
+                    .put("batchAllowed", batchApproved)
+                    .put("fullSessionAllowed", "full-session".equals(approvalMode)), false);
         }
 
         if ("ocean_exec".equals(name)) {
@@ -866,6 +947,12 @@ public final class OceanMcpHostService extends Service {
             else target = resolvePath(paths, target).getAbsolutePath();
             JSONObject payload = new JSONObject(args.toString()).put("path", target);
             JSONObject res = OceanViewportActivity.control(this, "render", payload);
+            return textResult(res, !res.optBoolean("ok", false));
+        }
+
+        if ("ocean_viewport_control".equals(name)) {
+            String action = args.optString("action", "status");
+            JSONObject res = OceanViewportActivity.control(this, action, args);
             return textResult(res, !res.optBoolean("ok", false));
         }
 
@@ -1227,8 +1314,10 @@ public final class OceanMcpHostService extends Service {
         Process proc = pb.start();
         ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
         ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
-        Thread t1 = new Thread(() -> pipe(proc.getInputStream(), outBuf));
-        Thread t2 = new Thread(() -> pipe(proc.getErrorStream(), errBuf));
+        boolean[] outTrunc = new boolean[]{false};
+        boolean[] errTrunc = new boolean[]{false};
+        Thread t1 = new Thread(() -> pipeCapped(proc.getInputStream(), outBuf, MAX_OUTPUT_BYTES, outTrunc));
+        Thread t2 = new Thread(() -> pipeCapped(proc.getErrorStream(), errBuf, MAX_OUTPUT_BYTES, errTrunc));
         t1.start(); t2.start();
         boolean done = proc.waitFor(Math.max(1, Math.min(600, timeoutSec)), TimeUnit.SECONDS);
         int code = done ? proc.exitValue() : 124;
@@ -1240,6 +1329,8 @@ public final class OceanMcpHostService extends Service {
                 .put("timedOut", !done)
                 .put("stdout", outBuf.toString("UTF-8"))
                 .put("stderr", errBuf.toString("UTF-8"))
+                .put("stdoutTruncated", outTrunc[0])
+                .put("stderrTruncated", errTrunc[0])
                 .put("durationMs", System.currentTimeMillis() - started);
     }
 
@@ -1306,22 +1397,87 @@ public final class OceanMcpHostService extends Service {
 
     private JSONArray buildTools() throws Exception {
         JSONArray tools = new JSONArray()
-                .put(tool("ocean_capabilities", "Inspect real Ocean Terminal tools, Flare VFX capabilities, Library path, and Viewport availability.", new JSONObject()))
-                .put(tool("ocean_approval_status", "Check batch/session approval policy.", new JSONObject()))
-                .put(tool("ocean_exec", "Run a shell command in Ocean Terminal.", new JSONObject().put("command", strSchema("Shell command")).put("cwd", strSchema("Working dir"))))
-                .put(tool("ocean_exec_batch", "Run multiple shell commands under ONE approval.", new JSONObject().put("commands", new JSONObject().put("type", "array").put("items", strSchema("Command")))))
-                .put(tool("ocean_file_list", "List workspace files.", new JSONObject().put("path", strSchema("Directory path"))))
-                .put(tool("ocean_file_read", "Read a file (UTF-8 or base64).", new JSONObject().put("path", strSchema("File path"))))
-                .put(tool("ocean_file_write", "Write a file (UTF-8 or base64).", new JSONObject().put("path", strSchema("File path")).put("content", strSchema("File content"))))
-                .put(tool("ocean_library_save", "Save a terminal file into the persistent Asset Library.", new JSONObject().put("path", strSchema("File path")).put("name", strSchema("Display name"))))
-                .put(tool("ocean_library_list", "List Asset Library items.", new JSONObject().put("category", strSchema("Optional category"))))
-                .put(tool("ocean_library_get", "Get Asset Library item metadata and optional PNG image.", new JSONObject().put("id", strSchema("Asset id"))))
-                .put(tool("ocean_flare_bake_texture", "Bake transparent RGBA PNG VFX decal or 4x4 flipbook (zero external deps).", new JSONObject().put("type", strSchema("shockwave|slash|orb|ring|fire|smoke|lightning|flipbook4x4")).put("color", strSchema("#8B5CF6"))))
-                .put(tool("ocean_flare_bake_mesh", "Bake procedural 3D VFX mesh (.glb or .obj).", new JSONObject().put("shape", strSchema("slash|tornado|dome|lightning|spiral|ring|crystal|beam")).put("format", strSchema("glb|obj"))))
-                .put(tool("ocean_flare_alpha", "Extract transparent alpha from a black-background PNG.", new JSONObject().put("input", strSchema("Input PNG")).put("output", strSchema("Output PNG"))))
-                .put(tool("ocean_flare_luau", "Generate Roblox Studio Luau VFX assembly script.", new JSONObject().put("name", strSchema("Effect name")).put("textureId", strSchema("rbxassetid://..."))))
-                .put(tool("ocean_viewport_render", "Open and render a 2D PNG/JPG/WebP or 3D OBJ/GLB in the live native Ocean Viewport.", new JSONObject().put("path", strSchema("Asset id or file path"))))
-                .put(tool("ocean_viewport_screenshot", "Capture live PNG screenshot of Ocean Viewport for visual inspection.", new JSONObject()));
+                .put(tool("ocean_capabilities", "Inspect Ocean Terminal tools, Flare VFX capabilities, approval mode, relay status, Library path, and Viewport availability.", new JSONObject(), new String[0]))
+                .put(tool("ocean_approval_status", "Check current batch/session approval policy.", new JSONObject(), new String[0]))
+                .put(tool("ocean_exec", "Run a shell command in Ocean Terminal.", new JSONObject()
+                        .put("command", strSchema("Shell command to execute"))
+                        .put("cwd", strSchema("Optional working directory"))
+                        .put("timeoutSec", numSchema("Optional timeout in seconds (default 60, max 600)")),
+                        new String[]{"command"}))
+                .put(tool("ocean_exec_batch", "Run multiple shell commands under ONE batch approval.", new JSONObject()
+                        .put("commands", new JSONObject().put("type", "array").put("items", strSchema("Shell command")))
+                        .put("cwd", strSchema("Optional working directory"))
+                        .put("timeoutSec", numSchema("Optional timeout per command in seconds (default 120, max 600)"))
+                        .put("stopOnError", boolSchema("Stop remaining commands on first non-zero exit (default true)")),
+                        new String[]{"commands"}))
+                .put(tool("ocean_file_list", "List workspace files.", new JSONObject()
+                        .put("path", strSchema("Directory path (default '.')")),
+                        new String[0]))
+                .put(tool("ocean_file_read", "Read a file (UTF-8 text or base64 binary).", new JSONObject()
+                        .put("path", strSchema("File path"))
+                        .put("binary", boolSchema("If true, return base64-encoded bytes")),
+                        new String[]{"path"}))
+                .put(tool("ocean_file_write", "Write a file (UTF-8 text or base64 binary).", new JSONObject()
+                        .put("path", strSchema("File path"))
+                        .put("content", strSchema("File content"))
+                        .put("base64", boolSchema("If true, decode content as base64")),
+                        new String[]{"path", "content"}))
+                .put(tool("ocean_library_save", "Save a terminal file into the persistent Asset Library.", new JSONObject()
+                        .put("path", strSchema("File path"))
+                        .put("name", strSchema("Display name"))
+                        .put("category", strSchema("Optional category (e.g. 2d-texture, 3d-mesh, vfx-script)"))
+                        .put("tags", new JSONObject().put("type", "array").put("items", strSchema("Tag"))),
+                        new String[]{"path"}))
+                .put(tool("ocean_library_list", "List Asset Library items.", new JSONObject()
+                        .put("category", strSchema("Optional category filter (default all)")),
+                        new String[0]))
+                .put(tool("ocean_library_get", "Get Asset Library item metadata and optional PNG image data.", new JSONObject()
+                        .put("id", strSchema("Asset id"))
+                        .put("includeData", boolSchema("If true, include base64 PNG image content")),
+                        new String[]{"id"}))
+                .put(tool("ocean_flare_bake_texture", "Bake transparent RGBA PNG VFX decal or 4x4 flipbook (zero external deps).", new JSONObject()
+                        .put("type", strSchema("shockwave|slash|orb|ring|fire|smoke|lightning|flipbook4x4"))
+                        .put("size", numSchema("Texture size in pixels (default 512)"))
+                        .put("color", strSchema("Hex color (default #8B5CF6)"))
+                        .put("core", strSchema("Core hex color (default #FFFFFF)"))
+                        .put("seed", numSchema("Random seed (default 1)"))
+                        .put("out", strSchema("Optional output PNG path"))
+                        .put("saveToLibrary", boolSchema("Save result to Asset Library (default true)")),
+                        new String[]{"type"}))
+                .put(tool("ocean_flare_bake_mesh", "Bake procedural 3D VFX mesh (.glb or .obj).", new JSONObject()
+                        .put("shape", strSchema("slash|tornado|dome|lightning|spiral|ring|crystal|beam"))
+                        .put("format", strSchema("glb|obj (default glb)"))
+                        .put("twist", numSchema("Twist angle in degrees (default 45)"))
+                        .put("segments", numSchema("Mesh segments (default 48)"))
+                        .put("color", strSchema("Hex color (default #8B5CF6)"))
+                        .put("out", strSchema("Optional output file path"))
+                        .put("saveToLibrary", boolSchema("Save result to Asset Library (default true)")),
+                        new String[]{"shape"}))
+                .put(tool("ocean_flare_alpha", "Extract transparent alpha from a black-background PNG.", new JSONObject()
+                        .put("input", strSchema("Input PNG path"))
+                        .put("output", strSchema("Output PNG path"))
+                        .put("threshold", numSchema("Black threshold (default 0.04)"))
+                        .put("boost", numSchema("Alpha boost factor (default 1.25)")),
+                        new String[]{"input", "output"}))
+                .put(tool("ocean_flare_luau", "Generate Roblox Studio Luau VFX assembly script.", new JSONObject()
+                        .put("name", strSchema("Effect name"))
+                        .put("textureId", strSchema("rbxassetid://..."))
+                        .put("meshId", strSchema("Optional rbxassetid://..."))
+                        .put("color", strSchema("Hex color (default #8B5CF6)"))
+                        .put("flipbook", boolSchema("Enable flipbook mode"))
+                        .put("out", strSchema("Optional output .luau path"))
+                        .put("saveToLibrary", boolSchema("Save result to Asset Library (default true)")),
+                        new String[]{"name"}))
+                .put(tool("ocean_viewport_render", "Open and render a 2D PNG/JPG/WebP or 3D OBJ/GLB in the live native Ocean Viewport.", new JSONObject()
+                        .put("path", strSchema("Asset id or file path")),
+                        new String[]{"path"}))
+                .put(tool("ocean_viewport_control", "Control the active Ocean Viewport (status, reset, wireframe, solid, rotate, zoom, flipbook).", new JSONObject()
+                        .put("action", strSchema("status|reset|wireframe|solid|rotate|zoom|flipbook"))
+                        .put("pitch", numSchema("Rotation pitch delta (for action=rotate)"))
+                        .put("yaw", numSchema("Rotation yaw delta (for action=rotate)"))
+                        .put("delta", numSchema("Zoom delta (for action=zoom)")),
+                        new String[]{"action"}))
+                .put(tool("ocean_viewport_screenshot", "Capture live PNG screenshot of Ocean Viewport for visual inspection.", new JSONObject(), new String[0]));
 
         for (ProviderTemplateRegistry.ConnectedTool ct : ProviderTemplateRegistry.listConnectedTools(this)) {
             JSONObject props = new JSONObject();
@@ -1332,20 +1488,32 @@ public final class OceanMcpHostService extends Service {
             while (m.find()) {
                 props.put(m.group(1), strSchema("Path/query value for " + m.group(1)));
             }
-            tools.put(tool(ct.spec.name, "[" + ct.providerName + "] " + ct.spec.description, props));
+            tools.put(tool(ct.spec.name, "[" + ct.providerName + "] " + ct.spec.description, props, new String[0]));
         }
         return tools;
     }
 
-    private static JSONObject tool(String name, String desc, JSONObject props) throws Exception {
+    private static JSONObject tool(String name, String desc, JSONObject props, String[] required) throws Exception {
+        JSONObject schema = new JSONObject().put("type", "object").put("properties", props);
+        if (required != null && required.length > 0) {
+            schema.put("required", new JSONArray(required));
+        }
         return new JSONObject()
                 .put("name", name)
                 .put("description", desc)
-                .put("inputSchema", new JSONObject().put("type", "object").put("properties", props));
+                .put("inputSchema", schema);
     }
 
     private static JSONObject strSchema(String desc) throws Exception {
         return new JSONObject().put("type", "string").put("description", desc);
+    }
+
+    private static JSONObject numSchema(String desc) throws Exception {
+        return new JSONObject().put("type", "number").put("description", desc);
+    }
+
+    private static JSONObject boolSchema(String desc) throws Exception {
+        return new JSONObject().put("type", "boolean").put("description", desc);
     }
 
     private static JSONObject textResult(JSONObject obj, boolean isError) throws Exception {
@@ -1360,6 +1528,22 @@ public final class OceanMcpHostService extends Service {
             byte[] buf = new byte[4096];
             int n;
             while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void pipeCapped(InputStream in, ByteArrayOutputStream out, int maxBytes, boolean[] truncated) {
+        try {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                int remaining = maxBytes - out.size();
+                if (remaining > 0) {
+                    out.write(buf, 0, Math.min(n, remaining));
+                    if (n > remaining) truncated[0] = true;
+                } else {
+                    truncated[0] = true;
+                }
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -1404,14 +1588,28 @@ public final class OceanMcpHostService extends Service {
     }
 
     private static void send(OutputStream out, int code, String contentType, byte[] body) throws IOException {
-        String status = code == 200 ? "OK" : code == 202 ? "Accepted" : code == 204 ? "No Content"
-                : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized"
-                : code == 502 ? "Bad Gateway" : code == 503 ? "Service Unavailable" : "Not Found";
+        String status;
+        switch (code) {
+            case 200: status = "OK"; break;
+            case 202: status = "Accepted"; break;
+            case 204: status = "No Content"; break;
+            case 400: status = "Bad Request"; break;
+            case 401: status = "Unauthorized"; break;
+            case 404: status = "Not Found"; break;
+            case 405: status = "Method Not Allowed"; break;
+            case 413: status = "Payload Too Large"; break;
+            case 500: status = "Internal Server Error"; break;
+            case 502: status = "Bad Gateway"; break;
+            case 503: status = "Service Unavailable"; break;
+            case 504: status = "Gateway Timeout"; break;
+            default: status = "Error"; break;
+        }
         String hdr = "HTTP/1.1 " + code + " " + status + "\r\n"
                 + "Content-Type: " + contentType + "\r\n"
                 + "Content-Length: " + body.length + "\r\n"
                 + "Access-Control-Allow-Origin: *\r\n"
-                + "Access-Control-Allow-Headers: Authorization, Content-Type, Mcp-Session-Id\r\n"
+                + "Access-Control-Allow-Headers: Authorization, X-Ocean-Token, Content-Type, Mcp-Session-Id, Accept\r\n"
+                + "Access-Control-Expose-Headers: Mcp-Session-Id\r\n"
                 + "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
                 + "Connection: close\r\n\r\n";
         out.write(hdr.getBytes(StandardCharsets.UTF_8));

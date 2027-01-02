@@ -6,18 +6,22 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import org.json.JSONObject;
 
 /**
- * Minimal zero-dependency RFC 6455 TLS WebSocket client for connecting
- * OceanMcpHostService to the Ocean Studio Cloudflare Worker MCP Relay.
+ * Zero-dependency RFC 6455 TLS WebSocket client with auto-reconnect and bounded RPC execution
+ * for connecting OceanMcpHostService to the Ocean Studio Cloudflare Worker MCP Relay.
  */
 final class OceanCloudflareRelayClient {
     interface Handler {
@@ -27,67 +31,125 @@ final class OceanCloudflareRelayClient {
         void onLog(String message);
     }
 
+    private static final int CONNECT_TIMEOUT_MS = 10_000;
+    private static final int READ_TIMEOUT_MS = 90_000;
+    private static final int PING_INTERVAL_MS = 25_000;
+    private static final long MAX_BACKOFF_MS = 15_000;
+
     private final URI relayBaseUri;
     private final String sessionId;
     private final String bearerToken;
     private final Handler handler;
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final AtomicBoolean connected = new AtomicBoolean(false);
     private final Object writeLock = new Object();
     private final SecureRandom rng = new SecureRandom();
+    private final ExecutorService rpcPool = Executors.newFixedThreadPool(8);
     private volatile Socket socket;
     private volatile OutputStream out;
     private Thread thread;
 
     OceanCloudflareRelayClient(String relayBaseUrl, String sessionId, String bearerToken, Handler handler) {
-        String clean = relayBaseUrl.trim();
+        String clean = relayBaseUrl == null ? "" : relayBaseUrl.trim();
         while (clean.endsWith("/")) clean = clean.substring(0, clean.length() - 1);
-        this.relayBaseUri = URI.create(clean);
+        URI parsed;
+        try {
+            parsed = clean.isEmpty() ? null : URI.create(clean);
+        } catch (Throwable ignored) {
+            parsed = null;
+        }
+        this.relayBaseUri = parsed;
         this.sessionId = sessionId;
         this.bearerToken = bearerToken;
         this.handler = handler;
     }
 
+    boolean isConnected() {
+        return connected.get();
+    }
+
     String getPublicMcpUrl() {
+        if (relayBaseUri == null) return "";
         return relayBaseUri.toString() + "/mcp/" + sessionId;
     }
 
     String getRevokeUrl() {
+        if (relayBaseUri == null) return "";
         return relayBaseUri.toString() + "/api/sessions/" + sessionId + "/revoke";
     }
 
     void start() {
-        thread = new Thread(this::runLoop, "ocean-cf-relay-ws");
+        thread = new Thread(this::runWithReconnect, "ocean-cf-relay-ws");
         thread.start();
     }
 
     void close() {
         closed.set(true);
+        connected.set(false);
         Socket s = socket;
         if (s != null) {
             try { sendFrame(0x8, new byte[0]); } catch (Throwable ignored) {}
             try { s.close(); } catch (Throwable ignored) {}
             socket = null;
         }
+        out = null;
+        if (thread != null) {
+            thread.interrupt();
+        }
+        rpcPool.shutdownNow();
     }
 
-    private void runLoop() {
+    private void runWithReconnect() {
+        if (relayBaseUri == null || relayBaseUri.getHost() == null || relayBaseUri.getHost().isEmpty()) {
+            handler.onDisconnected("Invalid Cloudflare Relay URL");
+            return;
+        }
+        long backoffMs = 1_000;
+        while (!closed.get()) {
+            boolean authRejected = connectOnce();
+            connected.set(false);
+            if (closed.get() || authRejected) break;
+            handler.onDisconnected("Relay disconnected — reconnecting in " + (backoffMs / 1000) + "s...");
+            handler.onLog("Reconnecting to Cloudflare MCP Relay in " + (backoffMs / 1000) + "s...");
+            try {
+                Thread.sleep(backoffMs);
+            } catch (InterruptedException ie) {
+                if (closed.get()) break;
+            }
+            backoffMs = Math.min(MAX_BACKOFF_MS, backoffMs * 2);
+        }
+    }
+
+    /** Returns true if connection failed due to HTTP 401/403 auth rejection (do not retry). */
+    private boolean connectOnce() {
+        Thread pingThread = null;
+        Socket s = null;
         try {
             String scheme = relayBaseUri.getScheme() == null ? "https" : relayBaseUri.getScheme().toLowerCase(Locale.ROOT);
             boolean tls = !"http".equals(scheme) && !"ws".equals(scheme);
             String host = relayBaseUri.getHost();
-            if (host == null || host.isEmpty()) {
-                handler.onDisconnected("Invalid Cloudflare Relay URL");
-                return;
-            }
             int port = relayBaseUri.getPort() > 0 ? relayBaseUri.getPort() : (tls ? 443 : 80);
             String basePath = relayBaseUri.getPath() == null ? "" : relayBaseUri.getPath();
             String wsPath = basePath + "/ws/" + sessionId;
 
-            Socket s = tls ? SSLSocketFactory.getDefault().createSocket(host, port) : new Socket(host, port);
-            s.setTcpNoDelay(true);
+            Socket raw = new Socket();
+            raw.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+            raw.setTcpNoDelay(true);
+            raw.setKeepAlive(true);
+            raw.setSoTimeout(READ_TIMEOUT_MS);
+            if (tls) {
+                SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                SSLSocket ssl = (SSLSocket) sf.createSocket(raw, host, port, true);
+                ssl.setSoTimeout(READ_TIMEOUT_MS);
+                ssl.startHandshake();
+                s = ssl;
+            } else {
+                s = raw;
+            }
             socket = s;
             InputStream in = new BufferedInputStream(s.getInputStream());
-            out = s.getOutputStream();
+            OutputStream os = s.getOutputStream();
+            out = os;
 
             byte[] keyBytes = new byte[16];
             rng.nextBytes(keyBytes);
@@ -100,21 +162,23 @@ final class OceanCloudflareRelayClient {
                     + "Sec-WebSocket-Key: " + wsKey + "\r\n"
                     + "Sec-WebSocket-Version: 13\r\n"
                     + "Authorization: Bearer " + bearerToken + "\r\n\r\n";
-            out.write(req.getBytes(StandardCharsets.UTF_8));
-            out.flush();
+            os.write(req.getBytes(StandardCharsets.UTF_8));
+            os.flush();
 
             String statusHeaders = readHttpHeaders(in);
             if (!statusHeaders.startsWith("HTTP/1.1 101") && !statusHeaders.startsWith("HTTP/1.0 101")) {
-                String firstLine = statusHeaders.split("\r\n", 2)[0];
+                String firstLine = statusHeaders.isEmpty() ? "empty response" : statusHeaders.split("\r\n", 2)[0];
                 handler.onDisconnected("Relay handshake rejected: " + firstLine);
-                close();
-                return;
+                handler.onLog("Relay handshake rejected: " + firstLine);
+                return firstLine.contains(" 401") || firstLine.contains(" 403");
             }
 
+            connected.set(true);
             handler.onConnected(getPublicMcpUrl());
             handler.onLog("Connected to Cloudflare MCP Relay: " + getPublicMcpUrl());
 
-            Thread pingThread = new Thread(this::keepAliveLoop, "ocean-cf-relay-ping");
+            final Socket activeSocket = s;
+            pingThread = new Thread(() -> keepAliveLoop(activeSocket), "ocean-cf-relay-ping");
             pingThread.setDaemon(true);
             pingThread.start();
 
@@ -160,19 +224,27 @@ final class OceanCloudflareRelayClient {
                     }
                 }
             }
-            if (!closed.get()) handler.onDisconnected("Cloudflare Relay connection closed");
         } catch (Throwable t) {
-            if (!closed.get()) handler.onDisconnected("Relay error: " + t.getMessage());
+            if (!closed.get()) handler.onLog("Relay error: " + t.getMessage());
         } finally {
-            close();
+            connected.set(false);
+            if (pingThread != null) pingThread.interrupt();
+            if (s != null) {
+                try { s.close(); } catch (Throwable ignored) {}
+            }
+            if (socket == s) {
+                socket = null;
+                out = null;
+            }
         }
+        return false;
     }
 
-    private void keepAliveLoop() {
-        while (!closed.get()) {
+    private void keepAliveLoop(Socket activeSocket) {
+        while (!closed.get() && socket == activeSocket && !activeSocket.isClosed()) {
             try {
-                Thread.sleep(25_000);
-                if (closed.get()) break;
+                Thread.sleep(PING_INTERVAL_MS);
+                if (closed.get() || socket != activeSocket) break;
                 sendText("{\"type\":\"ping\"}");
             } catch (Throwable ignored) {
                 break;
@@ -193,7 +265,8 @@ final class OceanCloudflareRelayClient {
         String rpcId = msg.optString("rpcId");
         String method = msg.optString("method", "POST");
         String body = msg.optString("body", "");
-        new Thread(() -> {
+        if (rpcPool.isShutdown()) return;
+        rpcPool.execute(() -> {
             try {
                 JSONObject res = handler.onRpcRequest(method, body);
                 JSONObject reply = new JSONObject()
@@ -212,7 +285,7 @@ final class OceanCloudflareRelayClient {
                     sendText(reply.toString());
                 } catch (Throwable ignored) {}
             }
-        }, "ocean-cf-rpc").start();
+        });
     }
 
     private void sendText(String text) throws IOException {

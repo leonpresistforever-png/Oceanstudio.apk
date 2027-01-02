@@ -5,30 +5,37 @@ export interface Env {
 }
 
 export const PROTOCOL_VERSION = "2025-03-26";
+export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{24,64}$/;
-const RPC_TIMEOUT_MS = 55_000;
+const RPC_TIMEOUT_MS = 115_000;
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type, Mcp-Session-Id, Accept",
+  "Access-Control-Allow-Headers": "Authorization, X-Ocean-Token, Content-Type, Mcp-Session-Id, Accept",
+  "Access-Control-Expose-Headers": "Mcp-Session-Id",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
 };
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json",
       ...CORS_HEADERS,
+      ...extraHeaders,
     },
   });
 }
 
-function extractBearer(request: Request): string {
-  const header = request.headers.get("Authorization") ?? "";
-  if (!header.startsWith("Bearer ")) return "";
-  return header.slice(7).trim();
+function extractToken(request: Request): string {
+  const auth = request.headers.get("Authorization") ?? "";
+  if (auth.startsWith("Bearer ")) {
+    const bearer = auth.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  const alt = request.headers.get("X-Ocean-Token") ?? "";
+  return alt.trim();
 }
 
 async function sha256Hex(input: string): Promise<string> {
@@ -71,6 +78,11 @@ export class OceanMcpSession extends DurableObject<Env> {
         )
       `);
     });
+    try {
+      this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
+    } catch {
+      // Fallback handled in webSocketMessage when running in older runtimes.
+    }
   }
 
   private getTokenHash(): string | null {
@@ -88,16 +100,20 @@ export class OceanMcpSession extends DurableObject<Env> {
     );
   }
 
-  private clearSession(): void {
-    this.ctx.storage.sql.exec("DELETE FROM session_meta");
+  private failAllPending(status: number, message: string): void {
     for (const [id, entry] of this.pending.entries()) {
       clearTimeout(entry.timer);
       entry.resolve({
-        status: 503,
-        body: JSON.stringify({ error: "Ocean MCP session was revoked" }),
+        status,
+        body: JSON.stringify({ error: message }),
       });
       this.pending.delete(id);
     }
+  }
+
+  private clearSession(): void {
+    this.ctx.storage.sql.exec("DELETE FROM session_meta");
+    this.failAllPending(503, "Ocean MCP session was revoked");
     for (const ws of this.ctx.getWebSockets("device")) {
       try {
         ws.close(1000, "Session revoked");
@@ -117,32 +133,48 @@ export class OceanMcpSession extends DurableObject<Env> {
     return null;
   }
 
+  private async isAuthorized(token: string): Promise<boolean> {
+    const existingHash = this.getTokenHash();
+    if (!existingHash || !token) return false;
+    return timingSafeEqualHex(existingHash, await sha256Hex(token));
+  }
+
   async fetch(request: Request): Promise<Response> {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
     const url = new URL(request.url);
-    const kind = url.pathname.startsWith("/ws/")
-      ? "ws"
-      : url.pathname.startsWith("/mcp/")
-      ? "mcp"
-      : url.pathname.endsWith("/revoke")
-      ? "revoke"
-      : "unknown";
+    const match = url.pathname.match(/^\/(ws|mcp|api\/sessions)\/([^/]+)(\/revoke|\/status)?\/?$/);
+    if (!match) {
+      return jsonResponse({ error: "Not found" }, 404);
+    }
+    const prefix = match[1];
+    const sessionId = match[2];
+    const suffix = match[3] ?? "";
 
-    if (kind === "ws") {
+    const sessionHeaders = { "Mcp-Session-Id": sessionId };
+
+    if (prefix === "ws" && suffix === "") {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
         return jsonResponse({ error: "Expected WebSocket upgrade" }, 426);
       }
-      const token = extractBearer(request);
+      const token = extractToken(request);
       if (token.length < 24) {
-        return jsonResponse({ error: "Missing or weak Authorization: Bearer <token>" }, 401);
+        return jsonResponse(
+          { error: "Missing or weak Authorization: Bearer <token>" },
+          401,
+          { "WWW-Authenticate": 'Bearer realm="ocean-mcp"' }
+        );
       }
       const incomingHash = await sha256Hex(token);
       const existingHash = this.getTokenHash();
       if (existingHash && !timingSafeEqualHex(existingHash, incomingHash)) {
-        return jsonResponse({ error: "Session already bound to a different token" }, 401);
+        return jsonResponse(
+          { error: "Session already bound to a different token" },
+          401,
+          { "WWW-Authenticate": 'Bearer realm="ocean-mcp"' }
+        );
       }
       this.setTokenHash(incomingHash);
 
@@ -161,27 +193,62 @@ export class OceanMcpSession extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    if (kind === "revoke") {
+    if (prefix === "api/sessions" && suffix === "/status") {
+      if (request.method !== "GET") {
+        return jsonResponse({ error: "Use GET for session status" }, 405);
+      }
+      if (!(await this.isAuthorized(extractToken(request)))) {
+        return jsonResponse(
+          { error: "Unauthorized" },
+          401,
+          { "WWW-Authenticate": 'Bearer realm="ocean-mcp"' }
+        );
+      }
+      return jsonResponse({
+        ok: true,
+        sessionId,
+        deviceOnline: this.getActiveDeviceSocket() !== null,
+        pendingRequests: this.pending.size,
+        protocolVersion: PROTOCOL_VERSION,
+      }, 200, sessionHeaders);
+    }
+
+    if (prefix === "api/sessions" && suffix === "/revoke") {
       if (request.method !== "POST" && request.method !== "DELETE") {
         return jsonResponse({ error: "Use POST or DELETE to revoke" }, 405);
       }
-      const token = extractBearer(request);
-      const existingHash = this.getTokenHash();
-      if (!existingHash || !token || !timingSafeEqualHex(existingHash, await sha256Hex(token))) {
-        return jsonResponse({ error: "Unauthorized" }, 401);
+      if (!(await this.isAuthorized(extractToken(request)))) {
+        return jsonResponse(
+          { error: "Unauthorized" },
+          401,
+          { "WWW-Authenticate": 'Bearer realm="ocean-mcp"' }
+        );
       }
       this.clearSession();
-      return jsonResponse({ ok: true, revoked: true });
+      return jsonResponse({ ok: true, revoked: true }, 200, sessionHeaders);
     }
 
-    if (kind === "mcp") {
-      const token = extractBearer(request);
-      const existingHash = this.getTokenHash();
-      if (!existingHash || !token || !timingSafeEqualHex(existingHash, await sha256Hex(token))) {
-        return jsonResponse({ error: "Unauthorized: provide Authorization: Bearer <token>" }, 401);
+    if (prefix === "mcp" && suffix === "") {
+      if (!(await this.isAuthorized(extractToken(request)))) {
+        return jsonResponse(
+          { error: "Unauthorized: provide Authorization: Bearer <token>" },
+          401,
+          { "WWW-Authenticate": 'Bearer realm="ocean-mcp"' }
+        );
       }
       if (request.method === "DELETE") {
-        return new Response(null, { status: 204, headers: CORS_HEADERS });
+        return new Response(null, { status: 204, headers: { ...CORS_HEADERS, ...sessionHeaders } });
+      }
+      if (request.method === "GET") {
+        const accept = request.headers.get("Accept") ?? "";
+        if (accept.includes("text/event-stream")) {
+          // Per MCP Streamable HTTP 2025-03-26: return 405 when server does not push unsolicited SSE streams.
+          return jsonResponse(
+            { error: "SSE event stream not offered on GET; send JSON-RPC 2.0 via POST." },
+            405,
+            { Allow: "POST, DELETE, OPTIONS", ...sessionHeaders }
+          );
+        }
       }
       const ws = this.getActiveDeviceSocket();
       if (!ws) {
@@ -190,19 +257,32 @@ export class OceanMcpSession extends DurableObject<Env> {
             error:
               "Ocean Studio device is offline for this session. Tap One-Tap Activate MCP Server in the app.",
           },
-          503
+          503,
+          sessionHeaders
         );
       }
 
       let body = "";
       if (request.method === "POST") {
         const lenHeader = Number(request.headers.get("Content-Length") ?? "0");
-        if (lenHeader > MAX_BODY_BYTES) {
-          return jsonResponse({ error: "Request body too large" }, 413);
+        if (Number.isFinite(lenHeader) && lenHeader > MAX_BODY_BYTES) {
+          return jsonResponse({ error: "Request body too large" }, 413, sessionHeaders);
         }
         body = await request.text();
         if (body.length > MAX_BODY_BYTES) {
-          return jsonResponse({ error: "Request body too large" }, 413);
+          return jsonResponse({ error: "Request body too large" }, 413, sessionHeaders);
+        }
+        const trimmed = body.trim();
+        if (trimmed.length > 0) {
+          try {
+            JSON.parse(trimmed);
+          } catch {
+            return jsonResponse(
+              { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: invalid JSON" } },
+              400,
+              sessionHeaders
+            );
+          }
         }
       }
 
@@ -236,13 +316,17 @@ export class OceanMcpSession extends DurableObject<Env> {
       });
 
       if (result.status === 202 || result.status === 204) {
-        return new Response(null, { status: result.status, headers: CORS_HEADERS });
+        return new Response(null, {
+          status: result.status,
+          headers: { ...CORS_HEADERS, ...sessionHeaders },
+        });
       }
       return new Response(result.body, {
         status: result.status,
         headers: {
           "Content-Type": "application/json",
           ...CORS_HEADERS,
+          ...sessionHeaders,
         },
       });
     }
@@ -285,14 +369,18 @@ export class OceanMcpSession extends DurableObject<Env> {
       // Already closed.
     }
     if (!this.getActiveDeviceSocket()) {
-      for (const [id, entry] of this.pending.entries()) {
-        clearTimeout(entry.timer);
-        entry.resolve({
-          status: 503,
-          body: JSON.stringify({ error: "Ocean Studio device disconnected" }),
-        });
-        this.pending.delete(id);
-      }
+      this.failAllPending(503, "Ocean Studio device disconnected");
+    }
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    try {
+      ws.close(1011, "WebSocket error");
+    } catch {
+      // Already closed.
+    }
+    if (!this.getActiveDeviceSocket()) {
+      this.failAllPending(503, "Ocean Studio device connection error");
     }
   }
 }
@@ -308,25 +396,27 @@ export default {
         ok: true,
         service: "ocean-cloudflare-mcp-relay",
         protocolVersion: PROTOCOL_VERSION,
+        supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
         endpoints: {
           deviceWebSocket: "/ws/<sessionId>",
           mcpHttp: "/mcp/<sessionId>",
+          sessionStatus: "/api/sessions/<sessionId>/status",
           revoke: "/api/sessions/<sessionId>/revoke",
         },
       });
     }
 
-    const match = url.pathname.match(/^\/(?:ws|mcp|api\/sessions)\/([^/]+)(?:\/revoke)?$/);
-    if (!match) {
+    const match = url.pathname.match(/^\/(ws|mcp|api\/sessions)\/([^/]+)(\/revoke|\/status)?\/?$/);
+    if (!match || (match[1] !== "api/sessions" && match[3])) {
       return jsonResponse(
         {
           error:
-            "Routes: GET /health, WS /ws/<sessionId>, POST /mcp/<sessionId>, POST /api/sessions/<sessionId>/revoke",
+            "Routes: GET /health, WS /ws/<sessionId>, POST /mcp/<sessionId>, GET /api/sessions/<sessionId>/status, POST /api/sessions/<sessionId>/revoke",
         },
         404
       );
     }
-    const sessionId = match[1];
+    const sessionId = match[2];
     if (!SESSION_ID_RE.test(sessionId)) {
       return jsonResponse({ error: "Invalid session id format (24-64 URL-safe chars)" }, 400);
     }
