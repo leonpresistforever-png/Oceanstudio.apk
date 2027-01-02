@@ -150,7 +150,67 @@ public final class OceanLibraryStore {
             }
             writeIndexArray(next);
         }
+        studio.ocean.app.core.OceanEventBus.get().emit(studio.ocean.app.core.OceanEventBus.Topic.LIBRARY_CHANGED, id);
         return record;
+    }
+
+    /**
+     * Non-destructive versioned save: never overwrites approved assets, tracks project association,
+     * parentAssetId, dependencies, and bumps version monotonically per displayName + category.
+     */
+    public JSONObject saveVersioned(Context ctx, File source, String displayName, String category,
+                                    JSONArray tags, String projectId, String parentAssetId,
+                                    JSONArray dependencies, boolean approved) throws Exception {
+        String resolvedName = (displayName == null || displayName.trim().isEmpty()) ? source.getName() : displayName.trim();
+        String resolvedCat = (category == null || category.trim().isEmpty()) ? categorize(source.getName()) : category.trim();
+        int maxVersion = 0;
+        synchronized (LOCK) {
+            JSONArray existing = readIndexArray();
+            for (int i = 0; i < existing.length(); i++) {
+                JSONObject o = existing.optJSONObject(i);
+                if (o == null) continue;
+                if (resolvedName.equalsIgnoreCase(o.optString("name")) && resolvedCat.equalsIgnoreCase(o.optString("category"))) {
+                    maxVersion = Math.max(maxVersion, o.optInt("version", 1));
+                }
+            }
+        }
+        int nextVersion = maxVersion + 1;
+        JSONObject record = save(source, resolvedName, resolvedCat, tags);
+        String activePid = (projectId == null || projectId.trim().isEmpty())
+                ? studio.ocean.app.core.OceanMemoryStore.getInstance(ctx).getActiveProjectId()
+                : projectId.trim();
+        record.put("version", nextVersion);
+        record.put("projectId", activePid);
+        record.put("parentAssetId", parentAssetId == null ? "" : parentAssetId);
+        record.put("dependencies", dependencies == null ? new JSONArray() : dependencies);
+        record.put("approved", approved);
+        synchronized (LOCK) {
+            JSONArray arr = readIndexArray();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o != null && record.optString("id").equals(o.optString("id"))) {
+                    arr.put(i, record);
+                    break;
+                }
+            }
+            writeIndexArray(arr);
+        }
+        studio.ocean.app.core.OceanMemoryStore.getInstance(ctx).recordAssetRef(
+                activePid, record.optString("id"), resolvedName, resolvedCat, nextVersion, approved);
+        studio.ocean.app.core.OceanEventBus.get().emit(studio.ocean.app.core.OceanEventBus.Topic.LIBRARY_CHANGED, record.optString("id"));
+        return record;
+    }
+
+    public List<JSONObject> search(String query, String category) {
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        List<JSONObject> all = list(category == null || category.trim().isEmpty() ? "all" : category);
+        if (q.isEmpty()) return all;
+        List<JSONObject> hits = new ArrayList<>();
+        for (JSONObject o : all) {
+            String hay = (o.optString("name", "") + " " + o.optString("category", "") + " " + o.optString("tags", "")).toLowerCase(Locale.ROOT);
+            if (hay.contains(q)) hits.add(o);
+        }
+        return hits;
     }
 
     /**

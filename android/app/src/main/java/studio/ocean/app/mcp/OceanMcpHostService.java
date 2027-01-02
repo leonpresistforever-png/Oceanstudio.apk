@@ -1335,59 +1335,11 @@ public final class OceanMcpHostService extends Service {
     }
 
     private File ensureFlareAssets() {
-        OceanPaths paths = new OceanPaths(this);
-        File dir = new File(paths.home(), ".ocean-flare");
-        dir.mkdirs();
-        File engine = new File(dir, "flare_engine.py");
-        if (!engine.isFile()) {
-            for (String f : new String[]{"flare_engine.py", "MeshBaker.java", "SKILL.md"}) {
-                try (InputStream in = getAssets().open("ocean/flare/" + f);
-                     FileOutputStream out = new FileOutputStream(new File(dir, f))) {
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
-                } catch (Throwable ignored) {}
-            }
-        }
-        return engine;
+        return studio.ocean.app.core.OceanFlareRunner.ensureAssets(this);
     }
 
     private JSONObject runFlare(OceanPaths paths, String... flareArgs) throws Exception {
-        File engine = ensureFlareAssets();
-        File py = new File(paths.prefix(), "bin/python3");
-        if (!py.isFile()) py = new File(paths.prefix(), "bin/python");
-        if (!py.isFile()) {
-            throw new IOException("Python 3 not installed in Ocean Terminal yet. Run: pkg install -y python");
-        }
-        List<String> cmd = new ArrayList<>();
-        cmd.add(py.getAbsolutePath());
-        cmd.add(engine.getAbsolutePath());
-        Collections.addAll(cmd, flareArgs);
-        ProcessBuilder pb = new ProcessBuilder(cmd);
-        pb.environment().put("PREFIX", paths.prefix().getAbsolutePath());
-        pb.environment().put("HOME", paths.home().getAbsolutePath());
-        pb.environment().put("PATH", paths.home().getAbsolutePath() + "/.local/bin:" + paths.prefix().getAbsolutePath() + "/bin:/system/bin");
-        pb.environment().put("TMPDIR", paths.temp().getAbsolutePath());
-        pb.environment().put("TMP", paths.temp().getAbsolutePath());
-        pb.environment().put("TEMP", paths.temp().getAbsolutePath());
-        pb.environment().put("LD_LIBRARY_PATH", paths.home().getAbsolutePath() + "/.local/lib");
-        Process proc = pb.start();
-        ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
-        ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
-        Thread t1 = new Thread(() -> pipe(proc.getInputStream(), outBuf));
-        Thread t2 = new Thread(() -> pipe(proc.getErrorStream(), errBuf));
-        t1.start(); t2.start();
-        boolean done = proc.waitFor(120, TimeUnit.SECONDS);
-        if (!done) {
-            proc.destroyForcibly();
-            t1.join(1000); t2.join(1000);
-            throw new IOException("ocean-flare timed out after 120s");
-        }
-        t1.join(1000); t2.join(1000);
-        if (proc.exitValue() != 0) {
-            throw new IOException(errBuf.toString("UTF-8").trim());
-        }
-        return new JSONObject(outBuf.toString("UTF-8"));
+        return studio.ocean.app.core.OceanFlareRunner.run(this, flareArgs);
     }
 
     private static File resolvePath(OceanPaths paths, String p) {

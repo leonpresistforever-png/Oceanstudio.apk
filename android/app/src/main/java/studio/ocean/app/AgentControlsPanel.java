@@ -139,6 +139,12 @@ final class AgentControlsPanel {
             activity.startActivity(new Intent(activity, studio.ocean.app.models.local.LocalModelsActivity.class));
         });
 
+        TextView agentCenter = outlinedAction(col, "Agent Control Center (Multi-Agent & ToolMesh)");
+        agentCenter.setOnClickListener(v -> {
+            host.close();
+            activity.startActivity(new Intent(activity, studio.ocean.app.agents.AgentControlCenterActivity.class));
+        });
+
         TextView save = outlinedAction(col, "Save agent configuration");
         save.setOnClickListener(v -> {
             try {

@@ -386,6 +386,8 @@ public final class PlaygroundActivity extends Activity {
                 () -> startActivity(new Intent(this, OceanStudio3DActivity.class)));
         addDrawerItem("Models & Providers", "Switch synced cloud or local model", null,
                 () -> startActivity(new Intent(this, ProvidersConnectActivity.class)));
+        addDrawerItem("Agent Control Center", "Leads (1–3), sub-agents & ToolMesh", null,
+                () -> startActivity(new Intent(this, studio.ocean.app.agents.AgentControlCenterActivity.class)));
         addDrawerItem("Remote MCP Server", "Cloudflare HTTPS MCP & tool host", null,
                 () -> startActivity(new Intent(this, OceanMcpHostActivity.class)));
 

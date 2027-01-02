@@ -65,6 +65,7 @@
             </intent-filter>
         </service>
         <activity android:name=".AgentSettingsActivity" android:label="Agent Settings" android:exported="false" />
+        <activity android:name=".agents.AgentControlCenterActivity" android:label="Agent Control Center" android:exported="false" android:theme="@style/AppTheme" />
         <activity android:name=".PluginCenterActivity" android:label="Plugins" android:exported="true" android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

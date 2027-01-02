@@ -61,6 +61,7 @@ public final class OceanAgentRunner {
     private final AtomicBoolean running = new AtomicBoolean();
     private volatile Thread worker;
     private volatile HttpURLConnection activeConnection;
+    private volatile studio.ocean.app.agents.AgentMeshOrchestrator activeOrchestrator;
     private OceanAgentConversation conversation;
     private String conversationDigest;
 
@@ -75,6 +76,8 @@ public final class OceanAgentRunner {
     }
     public boolean isRunning() { return running.get(); }
     public void cancel() {
+        studio.ocean.app.agents.AgentMeshOrchestrator orch = activeOrchestrator;
+        if (orch != null) orch.cancel();
         Thread active = worker;
         if (active != null) active.interrupt();
         HttpURLConnection connection = activeConnection;
@@ -94,9 +97,13 @@ public final class OceanAgentRunner {
         }
         CrashSurvival.mark("START_AGENT_WORKER");
         worker = new Thread(() -> {
+            final studio.ocean.app.agents.AgentMeshStore meshStore = studio.ocean.app.agents.AgentMeshStore.getInstance(context);
+            final studio.ocean.app.agents.AgentMeshStore.Settings meshSettings = meshStore.getSettings();
+            final studio.ocean.app.agents.AgentProfile leadAgent = meshStore.getLeadAgent();
             try {
                 CrashSurvival.mark("AGENT_WORKER_RUNNING");
                 String text = prompt.trim(), result;
+                meshStore.updateRuntimeState(leadAgent.id, "running", text.length() > 80 ? text.substring(0, 80) : text, null);
                 if (OceanAgentRequests.opensTerminal(text)) {
                     openTerminal(callback);
                     result = "Ocean Terminal opened.";
@@ -127,13 +134,14 @@ public final class OceanAgentRunner {
                         if (decision == null) {
                             android.content.SharedPreferences routePrefs = context.getSharedPreferences("ocean_agent_route", Context.MODE_PRIVATE);
                             String preferredProvider = routePrefs.getString("preferred_provider_id", "");
-                            decision = smartRouter.selectRoute(activeConns, false, false, true,
-                                    preferredProvider.isEmpty() ? null : preferredProvider, false);
                             String preferredModel = routePrefs.getString("preferred_model", "");
-                            if (decision != null && !preferredProvider.isEmpty()
-                                    && preferredProvider.equalsIgnoreCase(decision.connection.providerId)
-                                    && !preferredModel.isEmpty()) {
-                                decision = new SmartRouter.RouteDecision(decision.connection, preferredModel, decision.rationale);
+                            studio.ocean.app.agents.OmniRoutePolicy.Outcome routed = new studio.ocean.app.agents.OmniRoutePolicy()
+                                    .resolveForAgent(activeConns, leadAgent, preferredProvider, preferredModel, meshSettings.allowRouteFallback);
+                            if (routed.ok()) {
+                                decision = routed.decision;
+                                if (routed.usedFallback) status(callback, routed.rationale);
+                            } else if (!preferredProvider.isEmpty() || (leadAgent.providerId != null && !leadAgent.providerId.isEmpty())) {
+                                throw new IOException(routed.error);
                             }
                         }
 
@@ -198,40 +206,62 @@ public final class OceanAgentRunner {
                             }
                             studio.ocean.app.models.local.LocalModel localModel = config.provider.equals("local") ? lmm.getConnectedModel() : null;
                             studio.ocean.app.models.local.LocalGenerationSettings localSettings = localModel == null ? null : lmm.generationSettings(localModel);
-                            org.json.JSONArray extraTools = OceanConnectedToolBridge.buildExtraToolDeclarations(context, mcpClientManager);
+                            org.json.JSONArray extraTools = studio.ocean.app.core.OceanToolMesh.buildDeclarationsForAgent(context, mcpClientManager, leadAgent);
+                            boolean multiEnabled = meshSettings.subAgentsEnabled && studio.ocean.app.agents.AgentMeshStore.MODE_MULTI.equals(meshSettings.executionMode);
+                            if (multiEnabled) {
+                                org.json.JSONArray roster = new org.json.JSONArray();
+                                for (studio.ocean.app.agents.AgentProfile ap : meshStore.listAgents()) {
+                                    if (ap.enabled && !ap.id.equals(leadAgent.id)) roster.put(ap.id + " (" + ap.role + ")");
+                                }
+                                org.json.JSONObject delProps = new org.json.JSONObject()
+                                        .put("tasks_json", new org.json.JSONObject().put("type", "string")
+                                                .put("description", "JSON array of subtasks: [{id, agent_id, description, depends_on:[]}]. Available enabled agents: " + roster));
+                                extraTools.put(new org.json.JSONObject()
+                                        .put("name", "delegate_to_agents")
+                                        .put("description", "Delegate independent or sequential subtasks across user-enabled specialist agents within concurrency/depth/budget limits.")
+                                        .put("parameters", new org.json.JSONObject().put("type", "object").put("properties", delProps)
+                                                .put("required", new org.json.JSONArray().put("tasks_json"))));
+                            }
                             String digest = (decision != null ? decision.connection.id : byokManager.configurationDigest())
                                     + "|" + config.provider + "|" + config.model + "|" + config.baseUrl + "|" + agentSettings.signature(context)
-                                    + "|ext:" + extraTools.length()
+                                    + "|lead:" + leadAgent.id + "|ext:" + extraTools.length() + "|multi:" + multiEnabled
+                                    + "|leads:" + meshSettings.leadAgentIds.size()
                                     + (localSettings == null ? "" : "|" + localSettings.signature());
                             if (conversation == null || !digest.equals(conversationDigest)) {
+                                String combinedInstructions = agentSettings.effectiveUserInstructions(context);
+                                if (meshSettings.leadAgentIds.size() > 1) {
+                                    combinedInstructions = (combinedInstructions.isEmpty() ? "" : combinedInstructions + "\n\n")
+                                            + "Active Lead Council (" + meshSettings.leadAgentIds.size() + "/3 leads): " + meshSettings.leadAgentIds;
+                                }
+                                if (leadAgent.instructions != null && !leadAgent.instructions.trim().isEmpty()) {
+                                    combinedInstructions = (combinedInstructions.isEmpty() ? "" : combinedInstructions + "\n\n")
+                                            + "Lead Agent Role (" + leadAgent.displayName + " — " + leadAgent.role + "):\n" + leadAgent.instructions;
+                                }
                                 conversation = localSettings == null
-                                        ? new OceanAgentConversation(config.provider, config.model, agentSettings.temperature(), agentSettings.topP(), agentSettings.maxTokens(), agentSettings.maxRounds(), agentSettings.maxToolCalls(), agentSettings.keepSessionAlive(), agentSettings.reasoningEffort(), agentSettings.effectiveUserInstructions(context))
+                                        ? new OceanAgentConversation(config.provider, config.model, agentSettings.temperature(), agentSettings.topP(), agentSettings.maxTokens(), agentSettings.maxRounds(), agentSettings.maxToolCalls(), agentSettings.keepSessionAlive(), agentSettings.reasoningEffort(), combinedInstructions)
                                         : new OceanAgentConversation(config.provider, config.model, localSettings.temperature, localSettings.topP, localSettings.maxTokens,
-                                                agentSettings.maxRounds(), agentSettings.maxToolCalls(), localSettings.keepContext, "default", agentSettings.userInstructions())
+                                                agentSettings.maxRounds(), agentSettings.maxToolCalls(), localSettings.keepContext, "default", combinedInstructions)
                                                 .withLocalTools(localSettings.tools);
                                 conversation.withExtraTools(extraTools);
                                 conversationDigest = digest;
                             }
-                            status(callback, "Working with " + config.model + "…");
+                            status(callback, "Lead [" + leadAgent.displayName + "] · " + config.model + "…");
                             result = conversation.run(text, body -> { CrashSurvival.mark("PROVIDER_REQUEST"); JSONObject reply=send(config,body); CrashSurvival.mark("PROVIDER_RESPONSE_RECEIVED"); return reply; }, (name, args) -> {
                             CrashSurvival.mark("EXECUTE_AGENT_TOOL");
-                            if (OceanConnectedToolBridge.handles(name)) {
-                                return runRuntimeTool("Connected tool", name, callback,
-                                        () -> OceanConnectedToolBridge.execute(context, name, args));
+                            if ("delegate_to_agents".equals(name)) {
+                                return runRuntimeTool("AgentMesh", "delegate_to_agents", callback,
+                                        () -> executeDelegationGraph(meshStore, meshSettings, leadAgent, activeConns, args, callback));
                             }
-                            if (mcpClientManager.isMcpTool(name)) {
-                                return runRuntimeTool("MCP tool", name, callback, () -> {
-                                    try {
-                                        String output = mcpClientManager.callTool(name, args);
-                                        try {
-                                            return new JSONObject(output);
-                                        } catch (Exception ignored) {
-                                            return new JSONObject().put("output", output).put("exit_code", 0);
-                                        }
-                                    } catch (Exception e) {
-                                        throw new IOException("MCP tool execution failed: " + e.getMessage(), e);
-                                    }
-                                });
+                            boolean isMutating = studio.ocean.app.core.OceanToolMesh.isMutatingTool(name);
+                            if (!studio.ocean.app.core.OceanToolMesh.isPermitted(context, leadAgent, name, isMutating)) {
+                                String deny = "Permission denied for '" + name + "' on agent '" + leadAgent.displayName + "' (check Agent Control Center).";
+                                studio.ocean.app.core.OceanMemoryStore.getInstance(context)
+                                        .recordToolExecution(null, leadAgent.id, name, false, true, 0, deny);
+                                return new JSONObject().put("ok", false).put("denied", true).put("error", deny).put("exit_code", 403);
+                            }
+                            if (studio.ocean.app.core.OceanToolMesh.handles(name, mcpClientManager)) {
+                                return runRuntimeTool("ToolMesh", name, callback,
+                                        () -> studio.ocean.app.core.OceanToolMesh.execute(context, leadAgent, mcpClientManager, name, args));
                             }
                             if (name.equals("open_terminal")) { if(!pluginConnected("terminal")) throw new IOException("Ocean Terminal plugin is disconnected."); return openTerminal(callback); }
                             if (name.equals("dispatch_android_app")) {
@@ -278,18 +308,85 @@ public final class OceanAgentRunner {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 String response = result;
                 if (response == null || response.trim().isEmpty()) response = "Agent completed without a text response.";
+                meshStore.updateRuntimeState(leadAgent.id, "idle", "", response);
                 final String safeResponse = response;
                 mainHandler.post(() -> callback.onResponse(safeResponse));
             } catch (Exception error) {
                 boolean stopped = error instanceof InterruptedException || Thread.currentThread().isInterrupted();
                 String detail = stopped ? "Stopped. Commands that already finished are shown above." : OceanAgentConversation.safeMessage(error);
+                meshStore.updateRuntimeState(leadAgent.id, stopped ? "stopped" : "error", "", detail);
                 mainHandler.post(() -> callback.onError(detail));
             } finally {
+                activeOrchestrator = null;
+                studio.ocean.app.agents.AgentControlCenterActivity.setActiveOrchestrator(null);
                 worker = null;
                 running.set(false);
             }
         }, "ocean-agent");
         worker.start();
+    }
+
+    private JSONObject executeDelegationGraph(studio.ocean.app.agents.AgentMeshStore meshStore,
+                                              studio.ocean.app.agents.AgentMeshStore.Settings meshSettings,
+                                              studio.ocean.app.agents.AgentProfile leadAgent,
+                                              List<ProviderConnection> activeConns,
+                                              JSONObject args,
+                                              AgentCallback callback) throws Exception {
+        if (!meshSettings.subAgentsEnabled || !studio.ocean.app.agents.AgentMeshStore.MODE_MULTI.equals(meshSettings.executionMode)) {
+            throw new IOException("Sub-agents are disabled in Agent Control Center.");
+        }
+        org.json.JSONArray rawTasks = new org.json.JSONArray(args.getString("tasks_json"));
+        List<studio.ocean.app.agents.AgentMeshOrchestrator.TaskNode> plan = new java.util.ArrayList<>();
+        for (int i = 0; i < rawTasks.length(); i++) {
+            JSONObject t = rawTasks.getJSONObject(i);
+            List<String> deps = new java.util.ArrayList<>();
+            org.json.JSONArray da = t.optJSONArray("depends_on");
+            if (da != null) for (int j = 0; j < da.length(); j++) deps.add(da.getString(j));
+            plan.add(new studio.ocean.app.agents.AgentMeshOrchestrator.TaskNode(
+                    t.getString("id"), t.getString("agent_id"), t.getString("description"), deps, 1));
+        }
+        studio.ocean.app.agents.AgentMeshOrchestrator orch =
+                new studio.ocean.app.agents.AgentMeshOrchestrator(meshSettings, meshStore.listAgents());
+        activeOrchestrator = orch;
+        studio.ocean.app.agents.AgentControlCenterActivity.setActiveOrchestrator(orch);
+        studio.ocean.app.core.OceanMemoryStore mem = studio.ocean.app.core.OceanMemoryStore.getInstance(context);
+        return orch.executeGraph(plan, (subAgent, node, depOutputs, isCancelled) -> {
+            meshStore.updateRuntimeState(subAgent.id, "running", node.description, null);
+            try {
+                studio.ocean.app.agents.OmniRoutePolicy.Outcome route = new studio.ocean.app.agents.OmniRoutePolicy()
+                        .resolveForAgent(activeConns, subAgent, leadAgent.providerId, leadAgent.model, meshSettings.allowRouteFallback);
+                if (!route.ok() || route.decision == null) {
+                    throw new IOException(route.error == null ? "No eligible provider for " + subAgent.displayName : route.error);
+                }
+                String tok = credentialVault.retrieve(route.decision.connection.credentialRef);
+                String mapped = route.decision.connection.strategy == AuthStrategy.GATEWAY
+                        ? "gateway" : ProviderExecutionEngine.normalizeModelConfigProvider(route.decision.connection.providerId);
+                String baseUrl = route.decision.connection.strategy == AuthStrategy.GATEWAY
+                        ? studio.ocean.app.providers.gateway.OceanGatewayManager.get(context).baseUrl() : route.decision.connection.baseUrl;
+                OceanModelConfig subCfg = new OceanModelConfig(mapped, route.decision.selectedModel, tok == null ? "" : tok, baseUrl);
+                OceanAgentConversation subConv = new OceanAgentConversation(
+                        subCfg.provider, subCfg.model, agentSettings.temperature(), agentSettings.topP(),
+                        Math.min(2048, agentSettings.maxTokens()), 6, 8, false, agentSettings.reasoningEffort(),
+                        "You are sub-agent '" + subAgent.displayName + "' (" + subAgent.role + "). " + subAgent.instructions)
+                        .withExtraTools(studio.ocean.app.core.OceanToolMesh.buildDeclarationsForAgent(context, mcpClientManager, subAgent));
+                StringBuilder promptBuf = new StringBuilder(node.description);
+                if (!depOutputs.isEmpty()) {
+                    promptBuf.append("\n\nDependency outputs:\n").append(new JSONObject(depOutputs).toString());
+                }
+                String out = subConv.run(promptBuf.toString(),
+                        body -> send(subCfg, body),
+                        (tName, tArgs) -> {
+                            if (!orch.tryConsumeToolBudget()) throw new IOException("Task tool-call budget reached.");
+                            return studio.ocean.app.core.OceanToolMesh.execute(context, subAgent, mcpClientManager, tName, tArgs);
+                        },
+                        th -> status(callback, "[" + subAgent.displayName + "] " + th));
+                meshStore.updateRuntimeState(subAgent.id, "idle", "", out);
+                return out;
+            } catch (Exception e) {
+                meshStore.updateRuntimeState(subAgent.id, "error", "", OceanAgentConversation.safeMessage(e));
+                throw e;
+            }
+        }, snap -> mem.recordTaskGraph(null, snap), Math.min(300, agentSettings.commandTimeoutSeconds()));
     }
 
     private void status(AgentCallback callback, String text) { mainHandler.post(() -> callback.onThought(text)); }

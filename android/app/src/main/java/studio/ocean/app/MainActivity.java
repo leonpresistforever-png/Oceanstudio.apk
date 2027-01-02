@@ -86,6 +86,8 @@ public class MainActivity extends AppCompatActivity {
             {"/storage", "Grant /sdcard/Download access"},
             {"/function", "Create an HTTP function"},
             {"/forge", "Open Ocean Forge workspace"},
+            {"/agents", "Open Agent Control Center (Multi-Agent & ToolMesh)"},
+            {"/rostudio", "Open RoStudio (embedded Roblox/Luau engine)"},
             {"/screen", "Ask the agent to inspect this screen"},
             {"/files", "Ask the agent to work with files"}
     };
@@ -875,6 +877,8 @@ public class MainActivity extends AppCompatActivity {
             case "/storage": startActivity(new Intent(this, studio.ocean.app.device.DeviceAccessActivity.class)); return true;
             case "/function": openAgentControls("functions"); return true;
             case "/forge": startActivity(new Intent(this, OceanForgeActivity.class)); return true;
+            case "/agents": startActivity(new Intent(this, studio.ocean.app.agents.AgentControlCenterActivity.class)); return true;
+            case "/rostudio": studio.ocean.app.rostudio.RoStudioBridge.launch(this, null); return true;
             case "/plugins": startActivity(new Intent(this, PluginCenterActivity.class)); return true;
             case "/screen": setStarterPrompt("Inspect my current screen and "); return true;
             case "/files": setStarterPrompt("Work with my files to "); return true;
