@@ -718,7 +718,14 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
 
             boolean isAntigravity = isAntigravityFamily(desc.id);
             if (isAntigravity) {
-                Button agyBtn = createPrimaryButton("Connect via agy CLI Bridge", density);
+                Button directFullBtn = createPrimaryButton("Direct Connect (Full Account OAuth)", density);
+                directFullBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    showGatewayFlow(desc);
+                });
+                sheet.addView(directFullBtn);
+
+                Button agyBtn = createSecondaryButton("Connect via agy CLI Bridge", density);
                 agyBtn.setOnClickListener(v -> {
                     dialog.dismiss();
                     ProviderDescriptor cliDesc = ProviderRegistry.find(ProviderRegistry.ID_ANTIGRAVITY);
@@ -726,20 +733,13 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 });
                 sheet.addView(agyBtn);
 
-                Button geminiBtn = createSecondaryButton("Connect with Gemini API Key", density);
+                Button geminiBtn = createSecondaryButton("Optional: Gemini API Key (limited quota)", density);
                 geminiBtn.setOnClickListener(v -> {
                     dialog.dismiss();
                     ProviderDescriptor geminiDesc = ProviderRegistry.find(ProviderRegistry.ID_GOOGLE);
                     showApiKeyDialog(geminiDesc != null ? geminiDesc : desc, null);
                 });
                 sheet.addView(geminiBtn);
-
-                Button gwAdvBtn = createSecondaryButton("Try Ocean Gateway OAuth (Advanced)", density);
-                gwAdvBtn.setOnClickListener(v -> {
-                    dialog.dismiss();
-                    showGatewayFlow(desc);
-                });
-                sheet.addView(gwAdvBtn);
             } else if (ProviderRegistry.ID_ROBLOX.equals(desc.id)) {
                 Button rbxQuick = createPrimaryButton("Quick Sign-In with Code (Rustudio Flow)", density);
                 rbxQuick.setOnClickListener(v -> { dialog.dismiss(); showRobloxQuickLoginDialog(); });
@@ -813,7 +813,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                     SessionCookieFallback.showDialog(
                             this, desc.id, desc.title,
                             tmpl.loginUrl,
-                            tmpl.preferredVerifyUrl(tmpl.verifyMethod),
+                            tmpl.verifyUrlCookie,
                             () -> {
                                 renderProviders();
                                 OceanMcpHostService.notifyToolsChanged();
@@ -1200,7 +1200,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         sheet.addView(heading);
 
         TextView sub = new TextView(this);
-        sub.setText("Opens Login URL in Ocean's built-in WebView (or links a Saved Browser Session), verifies live, encrypts in Keystore, and registers tools on /mcp.");
+        sub.setText("Fields adapt to your chosen Auth Mode. Secrets are sealed strictly in Android Keystore (AES-256-GCM).");
         sub.setTextColor(getColor(R.color.ocean_muted));
         sub.setTextSize(12f);
         sub.setPadding(0, (int) (4 * density), 0, (int) (10 * density));
@@ -1208,6 +1208,29 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
 
         final String[] linkedSavedSessionId = {prefill != null ? prefill.id : null};
         final String[] selectedMode = {ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE};
+        final boolean[] verifyEditedManually = {prefill != null && !prefill.currentUrl.isEmpty()};
+
+        // Auth Mode selector placed up front so dynamic fields immediately respond.
+        TextView modeLbl = new TextView(this);
+        modeLbl.setText("Auth Mode");
+        modeLbl.setTextColor(getColor(R.color.ocean_ink));
+        modeLbl.setTypeface(null, Typeface.BOLD);
+        modeLbl.setTextSize(12f);
+        modeLbl.setPadding(0, (int) (4 * density), 0, (int) (6 * density));
+        sheet.addView(modeLbl);
+
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button mCookie = createSecondaryButton("WebView Cookie", density);
+        Button mApi = createSecondaryButton("Bearer / Key", density);
+        Button mPkce = createSecondaryButton("OAuth PKCE", density);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(0, (int) (40 * density), 1f);
+        mp.setMarginEnd((int) (6 * density));
+        LinearLayout.LayoutParams mpLast = new LinearLayout.LayoutParams(0, (int) (40 * density), 1f);
+        modeRow.addView(mCookie, mp);
+        modeRow.addView(mApi, mp);
+        modeRow.addView(mPkce, mpLast);
+        sheet.addView(modeRow);
 
         Field nameField = field("Service Name", prefill != null ? prefill.displayServiceName() : "");
         nameField.input.setHint("e.g. My Gateway / Vercel / HF");
@@ -1216,21 +1239,87 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 ? (prefill.loginUrl.isEmpty() ? prefill.origin : prefill.loginUrl) : "");
         loginField.input.setHint("https://service.example.com/login");
 
-        Field apiField = field("Base API / /v1 Endpoint URL (optional)", prefill != null ? prefill.origin : "");
+        Field apiField = field("Base API / /v1 Endpoint URL", prefill != null ? prefill.origin : "");
         apiField.input.setHint("https://api.example.com/v1");
+
+        Field bearerKeyField = field("API Key / Bearer Token", "");
+        bearerKeyField.input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        bearerKeyField.input.setHint("sk-... / gsk_... / Bearer token");
 
         Field verifyField = field("Verify URL (auto-defaults if blank)", prefill != null
                 ? (prefill.currentUrl.isEmpty() ? prefill.origin : prefill.currentUrl) : "");
         verifyField.input.setHint("https://service.example.com/ or /v1/models");
 
-        Button mCookie = createSecondaryButton("WebView Cookie", density);
-        Button mApi = createSecondaryButton("Bearer / Key", density);
-        Button mPkce = createSecondaryButton("OAuth PKCE", density);
-        Runnable paintModes = () -> {
-            styleModeButton(mCookie, ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(selectedMode[0]));
-            styleModeButton(mApi, ProviderTemplateRegistry.AUTH_API_KEY.equals(selectedMode[0]));
-            styleModeButton(mPkce, ProviderTemplateRegistry.AUTH_OAUTH_PKCE.equals(selectedMode[0]));
-        };
+        // Live auto-default Verify URL -> <base>/v1/models in Bearer / Key mode unless manually edited.
+        final boolean[] updatingVerifyAuto = {false};
+        verifyField.input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (!updatingVerifyAuto[0]) verifyEditedManually[0] = (s != null && s.length() > 0);
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        apiField.input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (ProviderTemplateRegistry.AUTH_API_KEY.equals(selectedMode[0]) && !verifyEditedManually[0]) {
+                    String auto = studio.ocean.app.providers.auth.CustomOAuthPkceClient.defaultBearerVerifyUrl(
+                            s == null ? "" : s.toString());
+                    updatingVerifyAuto[0] = true;
+                    verifyField.input.setText(auto);
+                    updatingVerifyAuto[0] = false;
+                }
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+
+        // OAuth PKCE container: copyable redirect URIs, Client ID, optional Client Secret, Authorize URL, Token URL, Scopes
+        LinearLayout pkceBox = new LinearLayout(this);
+        pkceBox.setOrientation(LinearLayout.VERTICAL);
+
+        TextView redirHdr = new TextView(this);
+        redirHdr.setText("Redirect URIs (tap to copy)");
+        redirHdr.setTextColor(getColor(R.color.ocean_ink));
+        redirHdr.setTypeface(null, Typeface.BOLD);
+        redirHdr.setTextSize(12f);
+        redirHdr.setPadding(0, (int) (10 * density), 0, (int) (4 * density));
+        pkceBox.addView(redirHdr);
+
+        String schemeRedir = "ocean://auth/callback";
+        String loopbackRedir = "http://127.0.0.1:<port>/callback";
+        Button chipScheme = createSecondaryButton("Copy: " + schemeRedir, density);
+        chipScheme.setTextSize(11f);
+        chipScheme.setOnClickListener(v -> copyToClipboard("OAuth Redirect URI", schemeRedir));
+        pkceBox.addView(chipScheme);
+        Button chipLoop = createSecondaryButton("Copy: " + loopbackRedir, density);
+        chipLoop.setTextSize(11f);
+        chipLoop.setOnClickListener(v -> copyToClipboard("Loopback Redirect Pattern", "http://127.0.0.1:8787/callback"));
+        pkceBox.addView(chipLoop);
+
+        Field oauthClientIdField = field("Client ID", "");
+        oauthClientIdField.input.setHint("Public or desktop app client_id");
+        pkceBox.addView(oauthClientIdField.container);
+
+        Field oauthClientSecretField = field("Client Secret (optional — sealed in Keystore)", "");
+        oauthClientSecretField.input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        oauthClientSecretField.input.setHint("Required only for confidential/desktop apps");
+        pkceBox.addView(oauthClientSecretField.container);
+
+        Field oauthAuthUrlField = field("Authorize URL", "");
+        oauthAuthUrlField.input.setHint("https://provider.example.com/oauth/authorize");
+        pkceBox.addView(oauthAuthUrlField.container);
+
+        Field oauthTokenUrlField = field("Token URL", "");
+        oauthTokenUrlField.input.setHint("https://provider.example.com/oauth/token");
+        pkceBox.addView(oauthTokenUrlField.container);
+
+        Field oauthScopesField = field("Scopes (optional)", "");
+        oauthScopesField.input.setHint("e.g. openid profile email offline_access");
+        pkceBox.addView(oauthScopesField.container);
+
+        // Saved Browser Sessions picker (shown ONLY in WebView Cookie mode)
+        LinearLayout savedPickerBox = new LinearLayout(this);
+        savedPickerBox.setOrientation(LinearLayout.VERTICAL);
 
         TextView linkedHint = new TextView(this);
         linkedHint.setTextColor(0xFF0F766E);
@@ -1243,7 +1332,6 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             linkedHint.setVisibility(View.GONE);
         }
 
-        // Saved Browser Sessions picker
         List<BrowserCookieVaultStore.SavedEntry> savedSessions = BrowserCookieVaultStore.listAll(this);
         if (!savedSessions.isEmpty()) {
             TextView pickerLbl = new TextView(this);
@@ -1251,8 +1339,8 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             pickerLbl.setTextColor(getColor(R.color.ocean_muted));
             pickerLbl.setTextSize(10.5f);
             pickerLbl.setTypeface(null, Typeface.BOLD);
-            pickerLbl.setPadding(0, (int) (4 * density), 0, (int) (6 * density));
-            sheet.addView(pickerLbl);
+            pickerLbl.setPadding(0, (int) (10 * density), 0, (int) (6 * density));
+            savedPickerBox.addView(pickerLbl);
 
             for (BrowserCookieVaultStore.SavedEntry entry : savedSessions) {
                 Button chip = createSecondaryButton(
@@ -1262,41 +1350,48 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                     nameField.input.setText(entry.displayServiceName());
                     loginField.input.setText(entry.loginUrl.isEmpty() ? entry.origin : entry.loginUrl);
                     apiField.input.setText(entry.origin);
+                    verifyEditedManually[0] = true;
                     verifyField.input.setText(entry.currentUrl.isEmpty() ? entry.origin : entry.currentUrl);
-                    selectedMode[0] = ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE;
-                    paintModes.run();
                     linkedSavedSessionId[0] = entry.id;
                     linkedHint.setText("✓ Linked encrypted browser session: " + entry.domain + " (no copy-paste needed)");
                     linkedHint.setVisibility(View.VISIBLE);
                 });
-                sheet.addView(chip);
+                savedPickerBox.addView(chip);
             }
         }
+        savedPickerBox.addView(linkedHint);
 
-        sheet.addView(linkedHint);
+        sheet.addView(savedPickerBox);
         sheet.addView(nameField.container);
         sheet.addView(loginField.container);
         sheet.addView(apiField.container);
+        sheet.addView(bearerKeyField.container);
+        sheet.addView(pkceBox);
         sheet.addView(verifyField.container);
 
-        TextView modeLbl = new TextView(this);
-        modeLbl.setText("Auth Mode");
-        modeLbl.setTextColor(getColor(R.color.ocean_ink));
-        modeLbl.setTypeface(null, Typeface.BOLD);
-        modeLbl.setTextSize(12f);
-        modeLbl.setPadding(0, (int) (12 * density), 0, (int) (6 * density));
-        sheet.addView(modeLbl);
-
-        LinearLayout modeRow = new LinearLayout(this);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(0, (int) (40 * density), 1f);
-        mp.setMarginEnd((int) (6 * density));
-        LinearLayout.LayoutParams mpLast = new LinearLayout.LayoutParams(0, (int) (40 * density), 1f);
-        modeRow.addView(mCookie, mp);
-        modeRow.addView(mApi, mp);
-        modeRow.addView(mPkce, mpLast);
-        sheet.addView(modeRow);
-
+        Button saveBtn = createPrimaryButton("Save & Connect", density);
+        Runnable paintModes = () -> {
+            String mode = selectedMode[0];
+            boolean isCookie = ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(mode);
+            boolean isBearer = ProviderTemplateRegistry.AUTH_API_KEY.equals(mode);
+            boolean isPkce = ProviderTemplateRegistry.AUTH_OAUTH_PKCE.equals(mode);
+            styleModeButton(mCookie, isCookie);
+            styleModeButton(mApi, isBearer);
+            styleModeButton(mPkce, isPkce);
+            savedPickerBox.setVisibility(isCookie ? View.VISIBLE : View.GONE);
+            loginField.container.setVisibility(isCookie ? View.VISIBLE : View.GONE);
+            bearerKeyField.container.setVisibility(isBearer ? View.VISIBLE : View.GONE);
+            pkceBox.setVisibility(isPkce ? View.VISIBLE : View.GONE);
+            TextView apiLabel = (TextView) apiField.container.getChildAt(0);
+            apiLabel.setText(isBearer ? "Base API / /v1 Endpoint URL" : "Base API / /v1 Endpoint URL (optional)");
+            if (isBearer && !verifyEditedManually[0]) {
+                updatingVerifyAuto[0] = true;
+                verifyField.input.setText(studio.ocean.app.providers.auth.CustomOAuthPkceClient.defaultBearerVerifyUrl(
+                        apiField.input.getText().toString()));
+                updatingVerifyAuto[0] = false;
+            }
+            saveBtn.setText(isPkce ? "Save & Launch OAuth PKCE" : (isBearer ? "Verify Key & Connect" : "Save & Connect"));
+        };
         paintModes.run();
         mCookie.setOnClickListener(v -> { selectedMode[0] = ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE; paintModes.run(); });
         mApi.setOnClickListener(v -> {
@@ -1327,35 +1422,123 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         errText.setPadding(0, (int) (4 * density), 0, (int) (8 * density));
         sheet.addView(errText);
 
-        Button saveBtn = createPrimaryButton("Save & Connect", density);
         saveBtn.setOnClickListener(v -> {
             String name = nameField.input.getText().toString().trim();
             String loginUrl = loginField.input.getText().toString().trim();
             String apiUrl = apiField.input.getText().toString().trim();
             String verifyUrl = verifyField.input.getText().toString().trim();
+            String mode = selectedMode[0];
+            boolean mirrorOptIn = mirrorCb.isChecked();
+
             if (name.isEmpty()) {
                 errText.setText("Service Name is required.");
                 errText.setVisibility(View.VISIBLE);
                 return;
             }
-            if (loginUrl.isEmpty() && apiUrl.isEmpty()) {
-                errText.setText("Provide a Login URL or a Base API / /v1 Endpoint URL.");
-                errText.setVisibility(View.VISIBLE);
+
+            // Branch 1: OAuth PKCE
+            if (ProviderTemplateRegistry.AUTH_OAUTH_PKCE.equals(mode)) {
+                String clientId = oauthClientIdField.input.getText().toString().trim();
+                String clientSecret = oauthClientSecretField.input.getText().toString().trim();
+                String authUrl = oauthAuthUrlField.input.getText().toString().trim();
+                String tokenUrl = oauthTokenUrlField.input.getText().toString().trim();
+                String scopes = oauthScopesField.input.getText().toString().trim();
+                if (clientId.isEmpty() || authUrl.isEmpty() || tokenUrl.isEmpty()) {
+                    errText.setText("Client ID, Authorize URL, and Token URL are required for OAuth PKCE.");
+                    errText.setVisibility(View.VISIBLE);
+                    return;
+                }
+                if (!authUrl.toLowerCase(java.util.Locale.ROOT).startsWith("https://")
+                        || !tokenUrl.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) {
+                    errText.setText("Authorize URL and Token URL must use HTTPS.");
+                    errText.setVisibility(View.VISIBLE);
+                    return;
+                }
+                OceanAuthJsonStore.setCookieMirrorEnabled(this, mirrorOptIn);
+                ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.createCustom(
+                        name, authUrl, apiUrl, verifyUrl, mode);
+                ProviderTemplateRegistry.saveCustom(this, tmpl);
+                studio.ocean.app.providers.auth.CustomOAuthPkceClient.Config cfg =
+                        new studio.ocean.app.providers.auth.CustomOAuthPkceClient.Config(
+                                tmpl.id, tmpl.name, clientId, authUrl, tokenUrl, scopes, apiUrl, verifyUrl);
+                try {
+                    studio.ocean.app.providers.auth.CustomOAuthPkceClient.saveConfig(this, cfg, clientSecret);
+                } catch (SecurityException se) {
+                    errText.setText("✗ Keystore unavailable (fail-closed): " + se.getMessage());
+                    errText.setVisibility(View.VISIBLE);
+                    return;
+                }
+                dialog.dismiss();
+                renderProviders();
+                showCustomOAuthPkceSheet(cfg, mirrorOptIn);
                 return;
             }
-            if (ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(selectedMode[0]) && loginUrl.isEmpty()) {
+
+            // Branch 2: Bearer / API Key
+            if (ProviderTemplateRegistry.AUTH_API_KEY.equals(mode)) {
+                String token = SessionCookieFallback.sanitizeCredential(bearerKeyField.input.getText().toString());
+                if (apiUrl.isEmpty() && verifyUrl.isEmpty()) {
+                    errText.setText("Provide a Base API / /v1 URL or Verify URL.");
+                    errText.setVisibility(View.VISIBLE);
+                    return;
+                }
+                if (token == null) {
+                    errText.setText("Enter a valid API Key / Bearer Token (at least 8 characters).");
+                    errText.setVisibility(View.VISIBLE);
+                    return;
+                }
+                String finalVerify = verifyUrl.isEmpty()
+                        ? studio.ocean.app.providers.auth.CustomOAuthPkceClient.defaultBearerVerifyUrl(apiUrl)
+                        : verifyUrl;
+                OceanAuthJsonStore.setCookieMirrorEnabled(this, mirrorOptIn);
+                ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.createCustom(
+                        name, "", apiUrl, finalVerify, mode);
+                ProviderTemplateRegistry.saveCustom(this, tmpl);
+                saveBtn.setEnabled(false);
+                saveBtn.setText("Verifying key…");
+                errText.setVisibility(View.GONE);
+                new Thread(() -> {
+                    SessionCookieFallback.VerifyResult vr = SessionCookieFallback.verifyLive(
+                            finalVerify, token, ProviderTemplateRegistry.VERIFY_BEARER_API, "", "");
+                    runOnUiThread(() -> {
+                        if (!vr.ok) {
+                            saveBtn.setEnabled(true);
+                            saveBtn.setText("Verify Key & Connect");
+                            errText.setText("✗ " + vr.message);
+                            errText.setVisibility(View.VISIBLE);
+                            return;
+                        }
+                        try {
+                            SessionCookieFallback.saveEncryptedConnection(
+                                    this, tmpl.id, tmpl.name, apiUrl, finalVerify, token,
+                                    ProviderTemplateRegistry.VERIFY_BEARER_API, mirrorOptIn);
+                            dialog.dismiss();
+                            renderProviders();
+                            OceanMcpHostService.notifyToolsChanged();
+                            Toast.makeText(this, tmpl.name + " verified & connected", Toast.LENGTH_SHORT).show();
+                        } catch (SecurityException se) {
+                            saveBtn.setEnabled(true);
+                            saveBtn.setText("Verify Key & Connect");
+                            errText.setText("✗ Keystore unavailable (fail-closed): " + se.getMessage());
+                            errText.setVisibility(View.VISIBLE);
+                        }
+                    });
+                }, "ocean-custom-bearer-verify").start();
+                return;
+            }
+
+            // Branch 3: WebView Session Cookie
+            if (loginUrl.isEmpty()) {
                 errText.setText("WebView Session Cookie mode requires a Login URL.");
                 errText.setVisibility(View.VISIBLE);
                 return;
             }
-            boolean mirrorOptIn = mirrorCb.isChecked();
             OceanAuthJsonStore.setCookieMirrorEnabled(this, mirrorOptIn);
             ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.createCustom(
-                    name, loginUrl, apiUrl, verifyUrl, selectedMode[0]);
+                    name, loginUrl, apiUrl, verifyUrl, mode);
             ProviderTemplateRegistry.saveCustom(this, tmpl);
 
-            if (linkedSavedSessionId[0] != null
-                    && ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(tmpl.authMode)) {
+            if (linkedSavedSessionId[0] != null) {
                 String savedId = linkedSavedSessionId[0];
                 String decryptedCookie = BrowserCookieVaultStore.getDecryptedCookie(this, savedId);
                 if (decryptedCookie == null || decryptedCookie.trim().isEmpty()) {
@@ -1404,15 +1587,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
 
             dialog.dismiss();
             renderProviders();
-
-            ProviderDescriptor desc = ProviderTemplateRegistry.descriptorForCustom(tmpl, R.drawable.ic_connections);
-            if (ProviderTemplateRegistry.AUTH_WEBVIEW_COOKIE.equals(tmpl.authMode)) {
-                launchBuiltInWebViewAuth(tmpl);
-            } else if (ProviderTemplateRegistry.AUTH_API_KEY.equals(tmpl.authMode)) {
-                showApiKeyDialog(desc, null);
-            } else {
-                showProviderBottomSheet(desc);
-            }
+            launchBuiltInWebViewAuth(tmpl);
         });
         sheet.addView(saveBtn);
 
@@ -1429,6 +1604,154 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
         dialog.show();
+    }
+
+    private void copyToClipboard(String label, String text) {
+        android.content.ClipboardManager cm =
+                (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(android.content.ClipData.newPlainText(label, text));
+            Toast.makeText(this, "Copied: " + text, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showCustomOAuthPkceSheet(studio.ocean.app.providers.auth.CustomOAuthPkceClient.Config cfg,
+                                          boolean mirrorAuthJson) {
+        float density = getResources().getDisplayMetrics().density;
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackgroundResource(R.drawable.bottom_sheet_background);
+        int pad = (int) (20 * density);
+        sheet.setPadding(pad, (int) (12 * density), pad, (int) (24 * density));
+
+        View handle = new View(this);
+        handle.setBackgroundResource(R.drawable.bottom_sheet_handle);
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams((int) (36 * density), (int) (4 * density));
+        hLp.gravity = Gravity.CENTER_HORIZONTAL;
+        hLp.bottomMargin = (int) (14 * density);
+        sheet.addView(handle, hLp);
+
+        TextView title = new TextView(this);
+        title.setText(cfg.name + " · OAuth PKCE");
+        title.setTextColor(getColor(R.color.ocean_ink));
+        title.setTextSize(18f);
+        title.setTypeface(null, Typeface.BOLD);
+        sheet.addView(title);
+
+        TextView status = new TextView(this);
+        status.setText("Starting loopback callback listener…");
+        status.setTextColor(getColor(R.color.ocean_muted));
+        status.setTextSize(12f);
+        status.setPadding(0, (int) (6 * density), 0, (int) (10 * density));
+        sheet.addView(status);
+
+        Button copyRedirectBtn = createSecondaryButton("Copy Redirect URI", density);
+        copyRedirectBtn.setEnabled(false);
+        sheet.addView(copyRedirectBtn);
+
+        Button reopenBrowserBtn = createSecondaryButton("Open Login in Browser", density);
+        reopenBrowserBtn.setEnabled(false);
+        sheet.addView(reopenBrowserBtn);
+
+        Field pasteRedirectField = field("Paste Redirect URL (Recovery)", "");
+        pasteRedirectField.input.setHint("http://127.0.0.1:<port>/callback?code=...&state=...");
+        sheet.addView(pasteRedirectField.container);
+
+        Button exchangeBtn = createPrimaryButton("Exchange Code & Connect", density);
+        sheet.addView(exchangeBtn);
+
+        Button closeBtn = createSecondaryButton("Cancel", density);
+        sheet.addView(closeBtn);
+
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(sheet);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawableResource(android.R.color.transparent);
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dialog.show();
+
+        final studio.ocean.app.mcp.OAuthLoopbackReceiver[] receiverHolder = {null};
+        final studio.ocean.app.providers.auth.CustomOAuthPkceClient.PendingTx[] txHolder = {null};
+
+        Runnable cleanup = () -> {
+            if (receiverHolder[0] != null) {
+                receiverHolder[0].close();
+                receiverHolder[0] = null;
+            }
+        };
+        dialog.setOnDismissListener(d -> cleanup.run());
+        closeBtn.setOnClickListener(v -> { cleanup.run(); dialog.dismiss(); });
+
+        final java.util.function.Consumer<String> doExchange = callbackUrl -> {
+            runOnUiThread(() -> {
+                exchangeBtn.setEnabled(false);
+                status.setText("Exchanging authorization code & verifying live…");
+            });
+            new Thread(() -> {
+                studio.ocean.app.providers.auth.CustomOAuthPkceClient.ExchangeResult res =
+                        studio.ocean.app.providers.auth.CustomOAuthPkceClient.exchangeFromCallbackUrl(
+                                this, txHolder[0], callbackUrl, mirrorAuthJson);
+                runOnUiThread(() -> {
+                    exchangeBtn.setEnabled(true);
+                    if (res.ok) {
+                        cleanup.run();
+                        dialog.dismiss();
+                        renderProviders();
+                        Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                    } else {
+                        status.setTextColor(0xFFDC2626);
+                        status.setText("✗ " + res.message);
+                    }
+                });
+            }, "ocean-custom-pkce-exchange").start();
+        };
+
+        exchangeBtn.setOnClickListener(v -> doExchange.accept(pasteRedirectField.input.getText().toString()));
+
+        new Thread(() -> {
+            try {
+                studio.ocean.app.mcp.OAuthLoopbackReceiver rec =
+                        new studio.ocean.app.mcp.OAuthLoopbackReceiver(0, "/callback", null, "127.0.0.1");
+                receiverHolder[0] = rec;
+                studio.ocean.app.providers.auth.CustomOAuthPkceClient.PendingTx tx =
+                        studio.ocean.app.providers.auth.CustomOAuthPkceClient.begin(this, cfg, rec.redirectUri());
+                txHolder[0] = tx;
+                rec.listen(tx.state, new studio.ocean.app.mcp.OAuthLoopbackReceiver.Listener() {
+                    @Override public void received(String callback) { doExchange.accept(callback); }
+                    @Override public void failed(String message) {
+                        runOnUiThread(() -> {
+                            status.setTextColor(getColor(R.color.ocean_muted));
+                            status.setText(message + "\nIf your browser showed a localhost redirect URL, paste it above and tap Exchange Code & Connect.");
+                        });
+                    }
+                });
+                runOnUiThread(() -> {
+                    copyRedirectBtn.setEnabled(true);
+                    copyRedirectBtn.setText("Copy: " + tx.redirectUri);
+                    copyRedirectBtn.setOnClickListener(v -> copyToClipboard("OAuth Redirect URI", tx.redirectUri));
+                    reopenBrowserBtn.setEnabled(true);
+                    reopenBrowserBtn.setOnClickListener(v -> {
+                        try {
+                            new androidx.browser.customtabs.CustomTabsIntent.Builder().setShowTitle(true).build()
+                                    .launchUrl(ProvidersConnectActivity.this, Uri.parse(tx.authUrl));
+                        } catch (Exception e) {
+                            Toast.makeText(ProvidersConnectActivity.this, "Browser launch failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                    status.setText("Listening on " + tx.redirectUri + "\nComplete login in the browser, or paste the final redirect URL below if Android interrupts the listener.");
+                    reopenBrowserBtn.performClick();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    status.setTextColor(0xFFDC2626);
+                    status.setText("✗ " + e.getMessage());
+                });
+            }
+        }, "ocean-custom-pkce-start").start();
     }
 
     private void styleModeButton(Button b, boolean active) {
@@ -1886,7 +2209,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                                         desc.id,
                                         desc.title,
                                         t != null ? t.loginUrl : null,
-                                        t != null ? t.preferredVerifyUrl(t.verifyMethod) : null,
+                                        t != null ? t.verifyUrlCookie : null,
                                         () -> {
                                             renderProviders();
                                             OceanMcpHostService.notifyToolsChanged();
@@ -2042,6 +2365,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
 
     private void showGatewayFlow(ProviderDescriptor descriptor) {
         float density = getResources().getDisplayMetrics().density;
+        ScrollView scroll = new ScrollView(this);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setBackgroundResource(R.drawable.bottom_sheet_background);
@@ -2072,8 +2396,19 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         status.setText("Preparing the local runtime…");
         status.setTextColor(getColor(R.color.ocean_muted));
         status.setTextSize(13f);
-        status.setPadding(0, (int) (12 * density), 0, (int) (16 * density));
+        status.setPadding(0, (int) (12 * density), 0, (int) (12 * density));
         layout.addView(status);
+
+        // Paste Redirect URL recovery box (shown when authorizing an OAuth provider)
+        LinearLayout pasteBox = new LinearLayout(this);
+        pasteBox.setOrientation(LinearLayout.VERTICAL);
+        pasteBox.setVisibility(descriptor != null ? View.VISIBLE : View.GONE);
+        Field pasteRedirectField = field("Paste Redirect URL (if loopback timed out / killed)", "");
+        pasteRedirectField.input.setHint("http://127.0.0.1:<port>/callback?code=...&state=...");
+        pasteBox.addView(pasteRedirectField.container);
+        Button finishRedirectBtn = createSecondaryButton("Finish with Redirect URL", density);
+        pasteBox.addView(finishRedirectBtn);
+        layout.addView(pasteBox);
 
         LinearLayout recoveryBox = new LinearLayout(this);
         recoveryBox.setOrientation(LinearLayout.VERTICAL);
@@ -2084,9 +2419,10 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         retry.setVisibility(View.GONE);
         layout.addView(retry);
 
+        scroll.addView(layout);
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dialog.setContentView(layout);
+        dialog.setContentView(scroll);
         retry.setOnClickListener(v -> { dialog.dismiss(); showGatewayFlow(descriptor); });
         dialog.setOnCancelListener(v -> OceanGatewayManager.get(this).cancelAuthorization());
         Window w = dialog.getWindow();
@@ -2097,6 +2433,12 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         }
         dialog.show();
         OceanGatewayManager.Listener listener = gatewayListener(dialog, status, spinner, retry, recoveryBox, descriptor, density);
+        finishRedirectBtn.setOnClickListener(v -> {
+            String raw = pasteRedirectField.input.getText().toString();
+            spinner.setVisibility(View.VISIBLE);
+            status.setText("Completing OAuth token exchange from pasted redirect URL…");
+            OceanGatewayManager.get(this).submitManualCallback(raw, listener);
+        });
         if (descriptor == null) OceanGatewayManager.get(this).installAndStart(listener);
         else OceanGatewayManager.get(this).connect(descriptor, listener);
     }
@@ -2131,7 +2473,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 if (status != null) {
                     if (isProvision503) {
                         status.setText("Google Cloud Code Assist returned HTTP 503 (project provisioning not completed on this account).\n\n"
-                                + "Use the agy CLI bridge ('agy login --no-browser' + 'agy usage --json') or a Gemini API key instead:\n\n"
+                                + "Retry Direct Connect (now using the dedicated IDE/VSCODE profile), try the agy CLI bridge ('agy login --no-browser' + 'agy usage --json'), or optionally use a limited-quota Gemini API key:\n\n"
                                 + message);
                     } else {
                         status.setText(message);
@@ -2142,7 +2484,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                 if (isProvision503 && recoveryBox != null && dialog != null) {
                     recoveryBox.removeAllViews();
                     recoveryBox.setVisibility(View.VISIBLE);
-                    Button agyRecovery = createPrimaryButton("Use agy CLI Bridge (Recommended)", density);
+                    Button agyRecovery = createPrimaryButton("Try agy CLI Bridge", density);
                     agyRecovery.setOnClickListener(v -> {
                         dialog.dismiss();
                         ProviderDescriptor cliDesc = ProviderRegistry.find(ProviderRegistry.ID_ANTIGRAVITY);
@@ -2150,7 +2492,7 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                     });
                     recoveryBox.addView(agyRecovery);
 
-                    Button keyRecovery = createSecondaryButton("Use Gemini API Key", density);
+                    Button keyRecovery = createSecondaryButton("Optional: Gemini API Key (limited quota)", density);
                     keyRecovery.setOnClickListener(v -> {
                         dialog.dismiss();
                         ProviderDescriptor geminiDesc = ProviderRegistry.find(ProviderRegistry.ID_GOOGLE);

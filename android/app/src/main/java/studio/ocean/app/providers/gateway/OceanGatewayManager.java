@@ -30,7 +30,8 @@ public final class OceanGatewayManager {
     }
     public static String upstreamProvider(String id) {
         if ("antigravity".equals(id)) return "antigravity";
-        if ("antigravity_ide".equals(id) || "antigravity_20".equals(id)) return "antigravity";
+        if ("antigravity_ide".equals(id)) return "antigravity-ide";
+        if ("antigravity_20".equals(id)) return "antigravity-20";
         if ("openai".equals(id)) return "codex";
         return null;
     }
@@ -49,6 +50,11 @@ public final class OceanGatewayManager {
     private volatile OAuthLoopbackReceiver receiver;
     private volatile Listener activeListener;
     private volatile long daemonGeneration;
+    private volatile ProviderDescriptor pendingDescriptor;
+    private volatile String pendingUpstream;
+    private volatile String pendingRedirect;
+    private volatile String pendingVerifier;
+    private volatile String pendingState;
 
     private OceanGatewayManager(Context context) {
         this.context = context;
@@ -70,7 +76,7 @@ public final class OceanGatewayManager {
         String upstream = upstreamProvider(descriptor.id);
         if (upstream == null) { listener.failed("No gateway adapter selected"); return; }
         synchronized (this) {
-            if (activeListener != null) { listener.progress("Complete the account authorization already open in your browser."); return; }
+            if (activeListener != null) { listener.progress("Complete the account authorization already open in your browser (or paste the redirect URL below)."); return; }
             activeListener = listener;
         }
         worker.execute(() -> {
@@ -113,27 +119,114 @@ public final class OceanGatewayManager {
                             || !challenge.equals(parameters.get("code_challenge")))
                         throw new IOException("Gateway PKCE challenge did not match its verifier");
                 }
+                pendingDescriptor = descriptor;
+                pendingUpstream = upstream;
+                pendingRedirect = redirect;
+                pendingVerifier = verifier;
+                pendingState = state;
+                vault.store("gateway_pending_verifier", verifier);
+                context.getSharedPreferences("ocean_gateway", 0).edit()
+                        .putString("pending_provider_id", descriptor.id)
+                        .putString("pending_upstream", upstream)
+                        .putString("pending_redirect", redirect)
+                        .putString("pending_state", state)
+                        .putLong("pending_expires_at", System.currentTimeMillis() + 600_000L)
+                        .apply();
                 current.listen(state, new OAuthLoopbackReceiver.Listener() {
                     @Override public void received(String callback) {
-                        worker.execute(() -> {
-                            try {
-                                listener.progress("Authorization received. Connecting and checking your model…");
-                                Map<String,String> values = query(new URI(callback).getRawQuery());
-                                if (values.containsKey("error")) throw new IOException("Account authorization was declined: " + values.get("error"));
-                                JSONObject exchange = client.exchange(upstream, values.get("code"), redirect, verifier, state);
-                                if (!exchange.optBoolean("success")) throw new IOException("Gateway token exchange did not complete");
-                                JSONObject account = exchange.getJSONObject("connection");
-                                verifyAccount(descriptor, upstream, account, listener);
-                            } catch (Exception error) { listener.failed(message(error)); }
-                            finally { finishAuthorization(); }
-                        });
+                        completeAuthorizationFromCallback(descriptor, upstream, redirect, verifier, state, callback, listener);
                     }
-                    @Override public void failed(String error) { finishAuthorization(); listener.failed(error); }
+                    @Override public void failed(String error) {
+                        // Keep pending transaction persisted so user can recover via Paste Redirect URL.
+                        synchronized (OceanGatewayManager.this) {
+                            if (receiver != null) receiver.close();
+                            receiver = null;
+                            activeListener = null;
+                        }
+                        listener.failed(error + " You can paste the redirect URL below to finish exchanging the code.");
+                    }
                 });
-                listener.progress("Sign in to " + descriptor.title + " in your browser. Ocean will reconnect automatically.");
+                listener.progress("Sign in to " + descriptor.title + " in your browser. Ocean catches the loopback redirect automatically — or paste the redirect URL below if Android interrupts the listener.");
                 listener.authorize(authUrl);
             } catch (Exception error) { finishAuthorization(); listener.failed(message(error)); }
         });
+    }
+
+    /** Completes a pending gateway OAuth/PKCE exchange from a manually pasted redirect URL. */
+    public void submitManualCallback(String rawCallbackUrl, Listener listener) {
+        worker.execute(() -> {
+            try {
+                String clean = rawCallbackUrl == null ? "" : rawCallbackUrl.trim().replaceAll("[\\r\\n]+", "");
+                if (clean.isEmpty()) throw new IOException("Paste the full redirect URL containing ?code=...&state=...");
+                SharedPreferences prefs = context.getSharedPreferences("ocean_gateway", 0);
+                String upstream = pendingUpstream != null ? pendingUpstream : prefs.getString("pending_upstream", null);
+                String redirect = pendingRedirect != null ? pendingRedirect : prefs.getString("pending_redirect", null);
+                String state = pendingState != null ? pendingState : prefs.getString("pending_state", null);
+                String verifier = pendingVerifier != null ? pendingVerifier : vault.retrieve("gateway_pending_verifier");
+                String provId = pendingDescriptor != null ? pendingDescriptor.id : prefs.getString("pending_provider_id", null);
+                long expires = prefs.getLong("pending_expires_at", 0L);
+                if (upstream == null || redirect == null || state == null || verifier == null || provId == null
+                        || (pendingState == null && System.currentTimeMillis() > expires)) {
+                    throw new IOException("No active pending authorization transaction found. Tap Direct Connect again first.");
+                }
+                ProviderDescriptor desc = pendingDescriptor != null ? pendingDescriptor
+                        : studio.ocean.app.providers.ProviderRegistry.find(provId);
+                if (desc == null) throw new IOException("Provider descriptor unavailable for " + provId);
+                URI parsed = new URI(clean);
+                String scheme = parsed.getScheme() == null ? "" : parsed.getScheme().toLowerCase(Locale.ROOT);
+                String host = parsed.getHost() == null ? "" : parsed.getHost().toLowerCase(Locale.ROOT);
+                if (!"http".equals(scheme) || (!"127.0.0.1".equals(host) && !"localhost".equals(host))) {
+                    throw new IOException("Expected a loopback redirect URL starting with http://127.0.0.1: or http://localhost:");
+                }
+                Map<String, String> values = query(parsed.getRawQuery());
+                String returnedState = values.get("state");
+                if (returnedState == null || !MessageDigest.isEqual(
+                        state.getBytes(StandardCharsets.UTF_8),
+                        returnedState.getBytes(StandardCharsets.UTF_8))) {
+                    throw new IOException("Callback state mismatch — make sure you pasted the redirect from the latest sign-in attempt.");
+                }
+                ensureReady(listener);
+                completeAuthorizationFromCallback(desc, upstream, redirect, verifier, state, clean, listener);
+            } catch (Exception error) {
+                listener.failed(message(error));
+            }
+        });
+    }
+
+    private void completeAuthorizationFromCallback(ProviderDescriptor descriptor, String upstream,
+                                                   String redirect, String verifier, String state,
+                                                   String callback, Listener listener) {
+        worker.execute(() -> {
+            try {
+                listener.progress("Authorization received. Connecting and checking your model…");
+                Map<String,String> values = query(new URI(callback).getRawQuery());
+                if (values.containsKey("error")) throw new IOException("Account authorization was declined: " + values.get("error"));
+                String code = values.get("code");
+                if (code == null || code.isEmpty()) throw new IOException("Authorization callback did not contain a code.");
+                JSONObject exchange = client.exchange(upstream, code, redirect, verifier, state);
+                if (!exchange.optBoolean("success")) throw new IOException("Gateway token exchange did not complete");
+                JSONObject account = exchange.getJSONObject("connection");
+                verifyAccount(descriptor, upstream, account, listener);
+                clearPendingTransaction();
+            } catch (Exception error) { listener.failed(message(error)); }
+            finally { finishAuthorization(); }
+        });
+    }
+
+    private void clearPendingTransaction() {
+        pendingDescriptor = null;
+        pendingUpstream = null;
+        pendingRedirect = null;
+        pendingVerifier = null;
+        pendingState = null;
+        vault.delete("gateway_pending_verifier");
+        context.getSharedPreferences("ocean_gateway", 0).edit()
+                .remove("pending_provider_id")
+                .remove("pending_upstream")
+                .remove("pending_redirect")
+                .remove("pending_state")
+                .remove("pending_expires_at")
+                .apply();
     }
 
     public boolean acceptReturn(Uri uri) {

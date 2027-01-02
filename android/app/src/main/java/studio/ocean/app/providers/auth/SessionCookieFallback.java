@@ -132,6 +132,23 @@ public final class SessionCookieFallback {
         return eq > 0 && !clean.substring(eq).matches("=+$");
     }
 
+    /** Returns true for well-known API hosts that strictly require Bearer/API-key auth and reject browser cookies (HTTP 401). */
+    public static boolean isBearerOnlyApiUrl(@Nullable String url) {
+        if (url == null || url.trim().isEmpty()) return false;
+        String lower = url.trim().toLowerCase(Locale.ROOT);
+        String[] hosts = {
+                "api.groq.com", "api.mistral.ai", "api.openai.com", "api.anthropic.com",
+                "api.github.com", "generativelanguage.googleapis.com", "api.cloudflare.com",
+                "api.vercel.com", "api.deepseek.com", "api.x.ai", "api.together.xyz",
+                "api.fireworks.ai", "api.cohere.com", "api.perplexity.ai", "openrouter.ai/api/",
+                "api.moonshot.cn"
+        };
+        for (String h : hosts) {
+            if (lower.contains(h)) return true;
+        }
+        return false;
+    }
+
     public static void revoke(Context ctx, String targetId) {
         Context app = ctx.getApplicationContext();
         CredentialVault vault = new CredentialVault(app);
@@ -477,12 +494,20 @@ public final class SessionCookieFallback {
 
         ProviderTemplateRegistry.Template tmpl = ProviderTemplateRegistry.find(activity, targetId);
         final String loginUrl = nonEmpty(customLoginUrl, loginUrlFor(targetId));
-        final String defaultCookieVerify = nonEmpty(customVerifyUrl, verifyUrlFor(targetId, ProviderTemplateRegistry.VERIFY_COOKIE_SESSION));
-        final String defaultBearerVerify = nonEmpty(customVerifyUrl, verifyUrlFor(targetId, ProviderTemplateRegistry.VERIFY_BEARER_API));
+        final String templateCookieVerify = tmpl != null ? tmpl.verifyUrlCookie : verifyUrlFor(targetId, ProviderTemplateRegistry.VERIFY_COOKIE_SESSION);
+        final String templateBearerVerify = tmpl != null ? tmpl.verifyUrlBearer : verifyUrlFor(targetId, ProviderTemplateRegistry.VERIFY_BEARER_API);
+        final String sanitizedCustom = (customVerifyUrl != null && !isBearerOnlyApiUrl(customVerifyUrl)) ? customVerifyUrl.trim() : "";
+        final String defaultCookieVerify = nonEmpty(sanitizedCustom, templateCookieVerify);
+        final String defaultBearerVerify = nonEmpty(
+                (customVerifyUrl != null && isBearerOnlyApiUrl(customVerifyUrl)) ? customVerifyUrl.trim() : "",
+                templateBearerVerify);
         final String apiBaseUrl = tmpl != null ? tmpl.apiBaseUrl : "";
         final String successPattern = tmpl != null ? tmpl.successUrlPattern : "";
+        final boolean isGroq = safeId(targetId).contains("groq")
+                || loginUrl.toLowerCase(Locale.ROOT).contains("console.groq.com");
 
-        final String[] verifyMode = {loginUrl.isEmpty()
+        // Never default to Browser Cookie when the provider has no cookie verification endpoint (e.g. Groq, Mistral, DeepSeek).
+        final String[] verifyMode = {defaultCookieVerify.isEmpty()
                 ? ProviderTemplateRegistry.VERIFY_BEARER_API
                 : ProviderTemplateRegistry.VERIFY_COOKIE_SESSION};
 
@@ -499,6 +524,16 @@ public final class SessionCookieFallback {
         TextView sub = label(activity, displayTitle + "  ·  Keystore AES-256-GCM Encrypted", 12f, TEXT_MUTED);
         sub.setPadding(0, dp(activity, 2), 0, dp(activity, 12));
         sheet.addView(sub);
+
+        if (isGroq) {
+            TextView groqHint = label(activity,
+                    "Hint: On console.groq.com/keys, create/copy your gsk_… key and switch to Bearer / API Token (api.groq.com rejects browser cookies with 401).",
+                    11.5f, ACCENT_MINT);
+            groqHint.setPadding(dp(activity, 12), dp(activity, 9), dp(activity, 12), dp(activity, 9));
+            groqHint.setBackground(box(activity, 0xFF0E2923, 10, ACCENT_MINT));
+            sheet.addView(groqHint);
+            sheet.addView(space(activity, 10));
+        }
 
         // PROMINENT RED SECURITY WARNING
         LinearLayout warn = new LinearLayout(activity);
@@ -567,7 +602,9 @@ public final class SessionCookieFallback {
         // Step 2: Verification URL
         sheet.addView(label(activity, "Verification Endpoint (Real Live Check)", 11f, TEXT_MUTED));
         sheet.addView(space(activity, 4));
-        EditText verifyInput = darkInput(activity, "https://github.com/settings/profile");
+        EditText verifyInput = darkInput(activity, ProviderTemplateRegistry.VERIFY_COOKIE_SESSION.equals(verifyMode[0])
+                ? "https://dash.cloudflare.com/api/v4/user"
+                : "https://api.groq.com/openai/v1/models");
         verifyInput.setText(ProviderTemplateRegistry.VERIFY_COOKIE_SESSION.equals(verifyMode[0])
                 ? defaultCookieVerify : defaultBearerVerify);
         sheet.addView(verifyInput);
@@ -584,7 +621,7 @@ public final class SessionCookieFallback {
 
         cookieTab.setOnClickListener(v -> {
             verifyMode[0] = ProviderTemplateRegistry.VERIFY_COOKIE_SESSION;
-            if (!defaultCookieVerify.isEmpty()) verifyInput.setText(defaultCookieVerify);
+            verifyInput.setText(defaultCookieVerify);
             refreshTabs.run();
         });
         bearerTab.setOnClickListener(v -> {
@@ -605,7 +642,7 @@ public final class SessionCookieFallback {
         sheet.addView(cookieLabelRow);
         sheet.addView(space(activity, 4));
 
-        EditText cookieInput = darkInput(activity, "session=...; cf_clearance=...  or Bearer token");
+        EditText cookieInput = darkInput(activity, "session=...; cf_clearance=...  or gsk_... / Bearer token");
         cookieInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         cookieInput.setSingleLine(false);
         cookieInput.setMaxLines(4);
@@ -644,6 +681,12 @@ public final class SessionCookieFallback {
         });
         verifyBtn.setOnClickListener(v -> {
             String vUrl = verifyInput.getText().toString().trim();
+            String mode = verifyMode[0];
+            if (ProviderTemplateRegistry.VERIFY_COOKIE_SESSION.equals(mode) && isBearerOnlyApiUrl(vUrl)) {
+                status.setTextColor(BORDER_WARN);
+                status.setText("✗ This API endpoint is Bearer-only and rejects browser cookies (HTTP 401). Copy your API key and switch to Bearer / API Token.");
+                return;
+            }
             String clean = sanitizeCredential(cookieInput.getText().toString());
             if (clean == null) {
                 status.setTextColor(BORDER_WARN);
@@ -651,7 +694,6 @@ public final class SessionCookieFallback {
                 return;
             }
             boolean optInMirror = mirrorCb.isChecked();
-            String mode = verifyMode[0];
             verifyBtn.setEnabled(false);
             status.setTextColor(TEXT_MUTED);
             status.setText("Verifying live (" + mode + ", no redirects accepted)…");

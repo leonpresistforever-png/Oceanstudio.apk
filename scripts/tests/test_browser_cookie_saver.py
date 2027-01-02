@@ -74,12 +74,33 @@ def test_xml_and_contracts():
     assert_true('"usage", "--json"' in agy, "AntigravityCliAdapter supports agy usage --json")
 
     pc = (JAVA / "providers/ProvidersConnectActivity.java").read_text(encoding="utf-8")
-    assert_true("isAntigravityFamily(" in pc, "Antigravity family avoids dead 503 Direct Connect trap")
-    assert_true("Use agy CLI Bridge" in pc and "Use Gemini API Key" in pc, "HTTP 503 bottom sheet offers agy CLI + Gemini API Key recovery")
+    assert_true("isAntigravityFamily(" in pc, "Antigravity family keeps Direct Connect (Full Account OAuth) primary")
+    assert_true("Direct Connect (Full Account OAuth)" in pc, "Antigravity IDE prioritizes full OAuth Direct Connect")
+    assert_true("Try agy CLI Bridge" in pc and "Optional: Gemini API Key (limited quota)" in pc, "HTTP 503 bottom sheet offers agy CLI + optional Gemini API Key recovery")
     assert_true("SAVED BROWSER SESSIONS" in pc, "+ Add Custom Connection shows Saved Browser Sessions picker")
     assert_true("Use Saved Browser Session (" in pc, "Existing provider templates show Use Saved Browser Session when matched")
+    assert_true("ocean://auth/callback" in pc and "http://127.0.0.1:<port>/callback" in pc, "OAuth PKCE mode shows copyable redirect URI chips")
+    assert_true("Client Secret (optional" in pc and "Authorize URL" in pc and "Token URL" in pc, "OAuth PKCE mode shows Client ID, optional Client Secret, Authorize URL, Token URL")
+    assert_true("API Key / Bearer Token" in pc and "defaultBearerVerifyUrl" in pc, "Bearer / Key mode shows token input and auto-defaults Verify URL")
+    assert_true("Paste Redirect URL" in pc and "Finish with Redirect URL" in pc, "Gateway OAuth sheet exposes Paste Redirect URL recovery box")
+    assert_true("preferredVerifyUrl(" not in pc.split("SessionCookieFallback.showDialog")[1][:300], "First showDialog caller passes verifyUrlCookie only")
     assert_true("AlertDialog" not in pc, "Zero AlertDialog in ProvidersConnectActivity")
     assert_true("Set Client ID" not in pc, "Zero Set Client ID in ProvidersConnectActivity")
+
+    fb = (JAVA / "providers/auth/SessionCookieFallback.java").read_text(encoding="utf-8")
+    assert_true("isBearerOnlyApiUrl(" in fb, "SessionCookieFallback guards against Bearer-only endpoints on Cookie tab")
+    assert_true("console.groq.com/keys" in fb and "gsk_" in fb, "Shows 1-line Groq console hint to switch to Bearer / API Token")
+    assert_true("defaultCookieVerify.isEmpty()" in fb, "Defaults to Bearer tab when provider has no cookie verify URL")
+
+    gw = (JAVA / "providers/gateway/OceanGatewayManager.java").read_text(encoding="utf-8")
+    assert_true('return "antigravity-ide";' in gw and 'return "antigravity-20";' in gw, "OceanGatewayManager uses dedicated VSCODE/JETBRAINS profiles")
+    assert_true("submitManualCallback(" in gw, "OceanGatewayManager supports Paste Redirect URL recovery")
+    assert_true('vault.store("gateway_pending_verifier"' in gw, "OceanGatewayManager seals pending verifier in Keystore")
+
+    pkce = (JAVA / "providers/auth/CustomOAuthPkceClient.java").read_text(encoding="utf-8")
+    assert_true("client_secret" in pkce and "secretVaultKey" in pkce, "CustomOAuthPkceClient seals optional client_secret in Keystore")
+    assert_true("code_challenge_method=S256" in pkce, "CustomOAuthPkceClient enforces S256 PKCE")
+    assert_true("parseCallbackUrl" in pkce and "exchangeFromCallbackUrl" in pkce, "CustomOAuthPkceClient parses pasted callback URLs safely")
 
     for rel in [
         "browser/storage/BrowserCookieVaultStore.java",
@@ -88,6 +109,9 @@ def test_xml_and_contracts():
         "providers/ProviderExecutionEngine.java",
         "providers/cli/AntigravityCliAdapter.java",
         "providers/ProvidersConnectActivity.java",
+        "providers/auth/CustomOAuthPkceClient.java",
+        "providers/auth/SessionCookieFallback.java",
+        "providers/gateway/OceanGatewayManager.java",
     ]:
         txt = (JAVA / rel).read_text(encoding="utf-8")
         assert_true("com.termux" not in txt.lower(), f"Zero com.termux in {rel}")
