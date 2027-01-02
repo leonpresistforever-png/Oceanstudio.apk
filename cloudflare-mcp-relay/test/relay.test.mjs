@@ -23,7 +23,7 @@ test("relay source enforces SHA-256 bearer auth, timing-safe compare, CORS, revo
   assert.match(src, /SUPPORTED_PROTOCOL_VERSIONS/);
   assert.match(src, /SESSION_ID_RE\s*=\s*\/\^\[A-Za-z0-9_-\]\{24,64\}\$\//);
   assert.match(src, /sha256Hex/);
-  assert.match(src, /timingSafeEqualHex/);
+  assert.match(src, /timingSafeEqual/);
   assert.match(src, /acceptWebSocket\(server,\s*\["device"\]\)/);
   assert.match(src, /setWebSocketAutoResponse/);
   assert.match(src, /webSocketError/);
@@ -32,6 +32,15 @@ test("relay source enforces SHA-256 bearer auth, timing-safe compare, CORS, revo
   assert.match(src, /api\/sessions.*\/status/);
   assert.match(src, /text\/event-stream/);
   assert.match(src, /-32700/);
+  assert.match(src, /oauth-protected-resource/);
+  assert.match(src, /oauth-authorization-server/);
+  assert.match(src, /\/oauth\/register/);
+  assert.match(src, /\/oauth\/authorize/);
+  assert.match(src, /\/oauth\/token/);
+  assert.match(src, /resource_metadata=/);
+  assert.match(src, /pkceS256Challenge/);
+  assert.match(src, /DELETE FROM oauth_tokens/);
+  assert.match(src, /DELETE FROM oauth_refresh_tokens/);
   assert.match(src, /type:\s*"rpc"/);
   assert.match(src, /msg\.type\s*===\s*"rpc_result"/);
   assert.match(src, /clearSession\(\)/);
