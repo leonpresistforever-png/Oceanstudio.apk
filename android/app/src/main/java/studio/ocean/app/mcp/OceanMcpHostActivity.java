@@ -19,13 +19,15 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
-import java.io.File;
-import studio.ocean.app.OceanPaths;
+import org.json.JSONObject;
+import studio.ocean.app.PluginCenterActivity;
 import studio.ocean.app.library.OceanLibraryActivity;
+import studio.ocean.app.providers.ProviderTemplateRegistry;
 import studio.ocean.app.providers.ProvidersConnectActivity;
 import studio.ocean.app.render.OceanViewportActivity;
 
@@ -42,6 +44,7 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
     private static final int ACCENT_MINT = 0xFF2ED4A7;
     private static final int ACCENT_MINT_BG = 0xFF123029;
     private static final int ACCENT_AMBER = 0xFFF5B942;
+    private static final int ACCENT_AMBER_BG = 0xFF2B2210;
     private static final int ACCENT_DANGER = 0xFFEF6B6B;
     private static final int TEXT_PRIMARY = 0xFFF1F5F7;
     private static final int TEXT_MUTED = 0xFF8C9AA2;
@@ -52,7 +55,8 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
     private boolean bound;
 
     private View statusDot;
-    private TextView statusText, urlText, tokenText, logText, reqCountText, cfBadge;
+    private TextView statusText, urlText, tokenText, logText, reqCountText, cfBadge, relayProbeText;
+    private ProgressBar installBar;
     private EditText relayUrlInput, namedTokenInput;
     private LinearLayout cardBatch, cardSession, cardSingle;
     private String selectedApproval = "batch-approved";
@@ -60,7 +64,7 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             updateUi();
-            ui.postDelayed(this, 1000);
+            ui.postDelayed(this, 750);
         }
     };
 
@@ -110,14 +114,15 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         titleWrap.addView(sub);
         header.addView(titleWrap, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        boolean hasCf = new File(new OceanPaths(this).prefix(), "bin/cloudflared").isFile();
+        boolean hasCf = CloudflaredInstaller.isInstalled(this);
         cfBadge = new TextView(this);
-        cfBadge.setText(hasCf ? "cloudflared ✓" : "relay ready");
+        cfBadge.setText(hasCf ? "cloudflared ✓" : "install cf");
         cfBadge.setTextSize(10f);
         cfBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        cfBadge.setTextColor(ACCENT_MINT);
+        cfBadge.setTextColor(hasCf ? ACCENT_MINT : TEXT_MUTED);
         cfBadge.setPadding(dp(10), dp(5), dp(10), dp(5));
-        cfBadge.setBackground(box(ACCENT_MINT_BG, 999, ACCENT_MINT));
+        cfBadge.setBackground(box(hasCf ? ACCENT_MINT_BG : BG_ELEVATED, 999, hasCf ? ACCENT_MINT : STROKE_SUBTLE));
+        cfBadge.setOnClickListener(v -> preinstallCloudflared());
         header.addView(cfBadge);
         outer.addView(header);
 
@@ -138,10 +143,23 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         statusText = label("Stopped", 16f, TEXT_PRIMARY);
         statusText.setTypeface(null, Typeface.BOLD);
         statusRow.addView(statusText, new LinearLayout.LayoutParams(0, -2, 1f));
-        reqCountText = label("0 reqs · 16 tools", 11f, TEXT_MUTED);
+        int initTools = 16 + ProviderTemplateRegistry.listConnectedTools(this).size();
+        reqCountText = label("0 reqs · " + initTools + " tools", 11f, TEXT_MUTED);
         reqCountText.setTypeface(Typeface.MONOSPACE);
         statusRow.addView(reqCountText);
         hero.addView(statusRow);
+
+        installBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        installBar.setMax(100);
+        installBar.setProgress(0);
+        installBar.setVisibility(View.GONE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            installBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT_MINT));
+            installBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(BG_ELEVATED));
+        }
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(-1, dp(6));
+        pbLp.topMargin = dp(10);
+        hero.addView(installBar, pbLp);
         hero.addView(space(12));
 
         // Endpoint monospace console box
@@ -216,12 +234,25 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         root.addView(space(6));
         LinearLayout cfCard = cardBox();
         cfCard.addView(label("Cloudflare Worker Relay URL (Durable Object)", 13f, TEXT_PRIMARY));
-        cfCard.addView(label("Paste your deployed cloudflare-mcp-relay/ URL for zero-NAT HTTPS MCP. Leave blank to auto-use local cloudflared Quick Tunnel.", 11f, TEXT_MUTED));
+        cfCard.addView(label("Leave blank to auto-install cloudflared in-app (SHA-256 verified from Ocean packages, no terminal needed) for instant *.trycloudflare.com HTTPS.", 11f, TEXT_MUTED));
         cfCard.addView(space(8));
+        LinearLayout relayRow = new LinearLayout(this);
+        relayRow.setGravity(Gravity.CENTER_VERTICAL);
         relayUrlInput = darkInput("https://ocean-mcp-relay.<account>.workers.dev");
         String savedRelay = getSharedPreferences("ocean_mcp_host", MODE_PRIVATE).getString("relay_url", "");
         relayUrlInput.setText(savedRelay);
-        cfCard.addView(relayUrlInput);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        rLp.rightMargin = dp(8);
+        relayRow.addView(relayUrlInput, rLp);
+        Button testRelayBtn = chipBtn("Test /health", false, ACCENT_MINT);
+        testRelayBtn.setOnClickListener(v -> testRelayHealth());
+        relayRow.addView(testRelayBtn, new LinearLayout.LayoutParams(-2, dp(40)));
+        cfCard.addView(relayRow);
+        relayProbeText = label("", 11f, TEXT_MUTED);
+        relayProbeText.setTypeface(Typeface.MONOSPACE);
+        relayProbeText.setVisibility(View.GONE);
+        relayProbeText.setPadding(0, dp(6), 0, 0);
+        cfCard.addView(relayProbeText);
         cfCard.addView(space(10));
         cfCard.addView(label("cloudflared Named Tunnel Token (Optional)", 12f, TEXT_MUTED));
         cfCard.addView(space(6));
@@ -236,11 +267,20 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         openLib.setOnClickListener(v -> startActivity(new Intent(this, OceanLibraryActivity.class)));
         Button openVp = chipBtn("Viewport", false, 0);
         openVp.setOnClickListener(v -> startActivity(new Intent(this, OceanViewportActivity.class)));
-        Button openAuth = chipBtn("Auth Hub", false, 0);
+        Button openAuth = chipBtn("Providers", false, 0);
         openAuth.setOnClickListener(v -> startActivity(new Intent(this, ProvidersConnectActivity.class)));
-        jumpRow.addView(openLib, third);
-        jumpRow.addView(openVp, third);
-        jumpRow.addView(openAuth, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        Button openMcps = chipBtn("MCPs", false, ACCENT_MINT);
+        openMcps.setOnClickListener(v -> {
+            Intent i = new Intent(this, PluginCenterActivity.class);
+            i.putExtra("hub_section", "mcps");
+            startActivity(i);
+        });
+        LinearLayout.LayoutParams quarter = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        quarter.rightMargin = dp(6);
+        jumpRow.addView(openLib, quarter);
+        jumpRow.addView(openVp, quarter);
+        jumpRow.addView(openAuth, quarter);
+        jumpRow.addView(openMcps, new LinearLayout.LayoutParams(0, dp(38), 1f));
         root.addView(jumpRow);
         root.addView(space(16));
 
@@ -336,20 +376,106 @@ public final class OceanMcpHostActivity extends AppCompatActivity {
         return service.getPublicUrl().isEmpty() ? service.getLocalUrl() : service.getPublicUrl();
     }
 
+    private void preinstallCloudflared() {
+        if (CloudflaredInstaller.isInstalled(this)) {
+            String v = CloudflaredInstaller.getInstalledVersion(this);
+            Toast.makeText(this, "cloudflared " + v + " already installed & verified", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent svc = new Intent(this, OceanMcpHostService.class);
+        startService(svc);
+        if (service != null) {
+            service.installCloudflaredAsync();
+            updateUi();
+        } else {
+            Toast.makeText(this, "Starting background installer…", Toast.LENGTH_SHORT).show();
+            ui.postDelayed(() -> {
+                if (service != null) {
+                    service.installCloudflaredAsync();
+                    updateUi();
+                }
+            }, 300);
+        }
+    }
+
+    private void testRelayHealth() {
+        String url = relayUrlInput.getText().toString().trim();
+        if (url.isEmpty()) {
+            relayProbeText.setVisibility(View.VISIBLE);
+            relayProbeText.setTextColor(ACCENT_AMBER);
+            relayProbeText.setText("Enter your https://ocean-mcp-relay.<account>.workers.dev URL (or leave blank to use auto-installed cloudflared).");
+            return;
+        }
+        relayProbeText.setVisibility(View.VISIBLE);
+        relayProbeText.setTextColor(TEXT_MUTED);
+        relayProbeText.setText("Probing " + url + "/health …");
+        new Thread(() -> {
+            JSONObject r = OceanMcpHostService.probeRelayHealth(url);
+            runOnUiThread(() -> {
+                if (r.optBoolean("ok", false)) {
+                    relayProbeText.setTextColor(ACCENT_MINT);
+                    String svc = r.optString("service", "relay");
+                    String proto = r.optString("protocolVersion", "");
+                    relayProbeText.setText("OK · HTTP " + r.optInt("httpStatus") + " · " + r.optLong("latencyMs")
+                            + " ms · " + svc + (proto.isEmpty() ? "" : " (" + proto + ")"));
+                } else {
+                    relayProbeText.setTextColor(ACCENT_DANGER);
+                    String err = r.optString("error", "HTTP " + r.optInt("httpStatus"));
+                    relayProbeText.setText("Failed · " + err);
+                }
+            });
+        }, "ocean-relay-probe").start();
+    }
+
     private void updateUi() {
+        boolean installing = service != null && service.isInstallingCloudflared();
+        boolean hasCf = CloudflaredInstaller.isInstalled(this);
+        if (installing) {
+            int pct = service.getInstallProgressPct();
+            cfBadge.setText("installing " + pct + "%");
+            cfBadge.setTextColor(ACCENT_AMBER);
+            cfBadge.setBackground(box(ACCENT_AMBER_BG, 999, ACCENT_AMBER));
+            installBar.setVisibility(View.VISIBLE);
+            installBar.setProgress(Math.max(2, pct));
+        } else if (hasCf) {
+            cfBadge.setText("cloudflared ✓");
+            cfBadge.setTextColor(ACCENT_MINT);
+            cfBadge.setBackground(box(ACCENT_MINT_BG, 999, ACCENT_MINT));
+            installBar.setVisibility(View.GONE);
+        } else {
+            cfBadge.setText("install cf");
+            cfBadge.setTextColor(TEXT_MUTED);
+            cfBadge.setBackground(box(BG_ELEVATED, 999, STROKE_SUBTLE));
+            installBar.setVisibility(View.GONE);
+        }
+
+        int toolCount = service != null
+                ? service.getTotalToolCount()
+                : (16 + ProviderTemplateRegistry.listConnectedTools(this).size());
+
         if (service == null || !service.isRunning()) {
-            statusDot.setBackground(box(0xFF64748B, 999, 0));
-            statusText.setText("Stopped");
+            if (installing) {
+                statusDot.setBackground(box(ACCENT_AMBER, 999, 0));
+                statusText.setText(service.getInstallStage());
+            } else {
+                statusDot.setBackground(box(0xFF64748B, 999, 0));
+                statusText.setText("Stopped");
+            }
             urlText.setText("HTTPS URL  —");
             tokenText.setText("Bearer     —");
-            reqCountText.setText("0 reqs · 16 tools");
+            reqCountText.setText("0 reqs · " + toolCount + " tools");
+            if (service != null) {
+                StringBuilder sb = new StringBuilder();
+                for (String line : service.getRecentLogs()) sb.append(line).append('\n');
+                if (sb.length() > 0) logText.setText(sb.toString().trim());
+            }
             return;
         }
         String st = service.getTunnelStatus();
         boolean isLive = st.toLowerCase().contains("live") || st.toLowerCase().contains("connected") || !service.getPublicUrl().isEmpty();
         statusDot.setBackground(box(isLive ? ACCENT_MINT : ACCENT_AMBER, 999, 0));
         statusText.setText(st);
-        reqCountText.setText(service.getRequestCount() + " reqs · 16 tools");
+        reqCountText.setText(service.getRequestCount() + " reqs · " + toolCount + " tools");
         urlText.setText("MCP URL    " + activeUrl());
         String tok = service.getBearerToken();
         tokenText.setText("Bearer     " + (tok.length() > 10 ? tok.substring(0, 6) + "…" + tok.substring(tok.length() - 4) : tok));

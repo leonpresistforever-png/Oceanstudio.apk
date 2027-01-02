@@ -1229,8 +1229,39 @@ public final class PluginCenterActivity extends AppCompatActivity {
         subtitle.setText("Model Context Protocol server. Registered with status Saved; Connect to verify capabilities.");
         subtitle.setTextColor(MUTED);subtitle.setTextSize(13);
         LinearLayout.LayoutParams subLp=new LinearLayout.LayoutParams(-1,-2);
-        subLp.topMargin=dp(4);subLp.bottomMargin=dp(14);
+        subLp.topMargin=dp(4);subLp.bottomMargin=dp(10);
         sheet.addView(subtitle,subLp);
+
+        LinearLayout quickBar = new LinearLayout(this);
+        quickBar.setOrientation(LinearLayout.HORIZONTAL);
+        TextView hostOceanBtn = new TextView(this);
+        hostOceanBtn.setText("Host Ocean MCP (CF)");
+        hostOceanBtn.setGravity(Gravity.CENTER);
+        hostOceanBtn.setTextSize(11);
+        hostOceanBtn.setTypeface(null, Typeface.BOLD);
+        hostOceanBtn.setTextColor(INK);
+        hostOceanBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        hostOceanBtn.setBackground(roundRect(0xffe4e4e7, 8, BORDER));
+        hostOceanBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            startActivity(new Intent(this, studio.ocean.app.mcp.OceanMcpHostActivity.class));
+        });
+        LinearLayout.LayoutParams qLp1 = new LinearLayout.LayoutParams(0, -2, 1f);
+        qLp1.rightMargin = dp(6);
+        quickBar.addView(hostOceanBtn, qLp1);
+
+        TextView cfPresetBtn = new TextView(this);
+        cfPresetBtn.setText("Cloudflare MCP Preset");
+        cfPresetBtn.setGravity(Gravity.CENTER);
+        cfPresetBtn.setTextSize(11);
+        cfPresetBtn.setTypeface(null, Typeface.BOLD);
+        cfPresetBtn.setTextColor(INK);
+        cfPresetBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        cfPresetBtn.setBackground(roundRect(SURFACE, 8, BORDER));
+        quickBar.addView(cfPresetBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout.LayoutParams qbLp = new LinearLayout.LayoutParams(-1, -2);
+        qbLp.bottomMargin = dp(12);
+        sheet.addView(quickBar, qbLp);
 
         // Transport selector buttons
         final String[] selectedTransport = {"stdio"};
@@ -1332,6 +1363,12 @@ public final class PluginCenterActivity extends AppCompatActivity {
             name.setVisibility(View.GONE);
             targetInput.setVisibility(View.GONE);
             jsonInput.setVisibility(View.VISIBLE);
+        });
+
+        cfPresetBtn.setOnClickListener(v -> {
+            httpBtn.performClick();
+            name.setText("Cloudflare Official MCP");
+            targetInput.setText("https://mcp.cloudflare.com/mcp");
         });
 
         TextView save=new TextView(this);

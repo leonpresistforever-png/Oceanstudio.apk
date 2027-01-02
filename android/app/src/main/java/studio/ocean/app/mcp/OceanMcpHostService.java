@@ -84,6 +84,10 @@ public final class OceanMcpHostService extends Service {
     private volatile String relayBaseUrl = "";
     private volatile String publicUrl = "";
     private volatile String tunnelStatus = "Stopped";
+    private final java.util.concurrent.atomic.AtomicBoolean installingCloudflared = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile boolean cancelCloudflaredInstall;
+    private volatile int installProgressPct;
+    private volatile String installStage = "";
     private volatile int requestCount;
     private volatile int port = DEFAULT_PORT;
 
@@ -138,6 +142,12 @@ public final class OceanMcpHostService extends Service {
     public String getApprovalMode() { return approvalMode; }
     public boolean isBatchApproved() { return batchApproved; }
     public int getRequestCount() { return requestCount; }
+    public boolean isInstallingCloudflared() { return installingCloudflared.get(); }
+    public int getInstallProgressPct() { return installProgressPct; }
+    public String getInstallStage() { return installStage; }
+    public boolean isCloudflaredInstalled() { return CloudflaredInstaller.isInstalled(this); }
+    public String getCloudflaredVersion() { return CloudflaredInstaller.getInstalledVersion(this); }
+    public int getTotalToolCount() { return 16 + ProviderTemplateRegistry.listConnectedTools(this).size(); }
     public List<String> getRecentLogs() {
         synchronized (logs) { return new ArrayList<>(logs); }
     }
@@ -173,6 +183,7 @@ public final class OceanMcpHostService extends Service {
         publicUrl = "";
         requestCount = 0;
         running = true;
+        cancelCloudflaredInstall = false;
         if (!cleanRelay.isEmpty()) {
             tunnelStatus = "Connecting to Cloudflare MCP Relay...";
         } else {
@@ -191,6 +202,7 @@ public final class OceanMcpHostService extends Service {
 
     public synchronized void stopHost() {
         running = false;
+        cancelCloudflaredInstall = true;
         OceanCloudflareRelayClient rc = relayClient;
         String revokeTok = bearerToken;
         relayClient = null;
@@ -320,13 +332,122 @@ public final class OceanMcpHostService extends Service {
         }
     }
 
+    public void installCloudflaredAsync() {
+        if (!installingCloudflared.compareAndSet(false, true)) {
+            return;
+        }
+        cancelCloudflaredInstall = false;
+        installProgressPct = 0;
+        installStage = "Preparing cloudflared download…";
+        addLog(installStage);
+        pool.execute(() -> {
+            try {
+                File cf = CloudflaredInstaller.ensureInstalled(
+                        this,
+                        (pct, msg) -> {
+                            installProgressPct = pct;
+                            installStage = msg;
+                            if (running) tunnelStatus = msg;
+                        },
+                        () -> cancelCloudflaredInstall);
+                installProgressPct = 100;
+                installStage = "cloudflared ready (" + CloudflaredInstaller.getInstalledVersion(this) + ")";
+                addLog("In-app install ready: " + cf.getAbsolutePath());
+                if (running && publicUrl.isEmpty() && tunnelProcess == null && relayClient == null) {
+                    tunnelStatus = "cloudflared ready — tap Activate to start tunnel";
+                }
+            } catch (Throwable t) {
+                installProgressPct = 0;
+                installStage = "cloudflared install failed: " + t.getMessage();
+                if (running) tunnelStatus = installStage;
+                addLog(installStage);
+            } finally {
+                installingCloudflared.set(false);
+            }
+        });
+    }
+
+    public static JSONObject probeRelayHealth(String rawRelayUrl) {
+        JSONObject res = new JSONObject();
+        try {
+            String clean = rawRelayUrl == null ? "" : rawRelayUrl.trim();
+            while (clean.endsWith("/")) clean = clean.substring(0, clean.length() - 1);
+            if (!clean.startsWith("https://")) {
+                return res.put("ok", false).put("error", "Relay URL must start with https://");
+            }
+            long t0 = System.currentTimeMillis();
+            HttpURLConnection conn = (HttpURLConnection) new URL(clean + "/health").openConnection();
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setRequestProperty("Accept", "application/json");
+            int code = conn.getResponseCode();
+            InputStream stream = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            if (stream != null) pipe(stream, buf);
+            conn.disconnect();
+            long ms = System.currentTimeMillis() - t0;
+            String body = buf.toString("UTF-8");
+            boolean ok = code == 200;
+            res.put("ok", ok).put("httpStatus", code).put("latencyMs", ms).put("url", clean + "/health");
+            try {
+                JSONObject parsed = new JSONObject(body);
+                res.put("service", parsed.optString("service", ""));
+                res.put("protocolVersion", parsed.optString("protocolVersion", ""));
+                if (parsed.has("ok")) res.put("ok", ok && parsed.optBoolean("ok", true));
+            } catch (Throwable ignored) {
+                if (body.length() > 240) body = body.substring(0, 240);
+                res.put("body", body);
+            }
+            return res;
+        } catch (Throwable t) {
+            try {
+                return res.put("ok", false).put("error", String.valueOf(t.getMessage()));
+            } catch (Throwable ignored) {
+                return res;
+            }
+        }
+    }
+
     private void launchTunnel(String namedToken) {
         pool.execute(() -> {
             try {
                 OceanPaths paths = new OceanPaths(this);
-                File cf = new File(paths.prefix(), "bin/cloudflared");
-                if (!cf.isFile()) {
-                    tunnelStatus = "cloudflared not installed yet — run: pkg install -y cloudflared";
+                File cf = CloudflaredInstaller.binaryFile(this);
+                if (!CloudflaredInstaller.isInstalled(this)) {
+                    if (!installingCloudflared.compareAndSet(false, true)) {
+                        tunnelStatus = "Waiting for in-app cloudflared install…";
+                        addLog(tunnelStatus);
+                        while (installingCloudflared.get() && running && !cancelCloudflaredInstall) {
+                            try { Thread.sleep(250); } catch (InterruptedException ignored) { break; }
+                        }
+                    } else {
+                        try {
+                            cancelCloudflaredInstall = false;
+                            installProgressPct = 0;
+                            installStage = "Installing cloudflared internally…";
+                            tunnelStatus = installStage;
+                            addLog("cloudflared missing — installing internally from signed Ocean packages");
+                            cf = CloudflaredInstaller.ensureInstalled(
+                                    this,
+                                    (pct, msg) -> {
+                                        installProgressPct = pct;
+                                        installStage = msg;
+                                        tunnelStatus = msg;
+                                    },
+                                    () -> !running || cancelCloudflaredInstall);
+                            installProgressPct = 100;
+                            installStage = "cloudflared " + CloudflaredInstaller.getInstalledVersion(this) + " ready";
+                            addLog("Installed cloudflared internally (SHA-256 verified)");
+                        } finally {
+                            installingCloudflared.set(false);
+                        }
+                    }
+                }
+                if (!running) return;
+                if (!CloudflaredInstaller.isInstalled(this)) {
+                    tunnelStatus = "cloudflared install incomplete — retry One-Tap Activate or run pkg install -y cloudflared";
                     addLog(tunnelStatus);
                     return;
                 }
@@ -348,6 +469,7 @@ public final class OceanMcpHostService extends Service {
                 pb.redirectErrorStream(true);
                 pb.environment().put("PREFIX", paths.prefix().getAbsolutePath());
                 pb.environment().put("HOME", paths.home().getAbsolutePath());
+                pb.environment().put("TMPDIR", paths.temp().getAbsolutePath());
                 tunnelProcess = pb.start();
                 addLog("Launched cloudflared tunnel");
                 try (BufferedReader br = new BufferedReader(new InputStreamReader(tunnelProcess.getInputStream(), StandardCharsets.UTF_8))) {
@@ -360,7 +482,7 @@ public final class OceanMcpHostService extends Service {
                             addLog("HTTPS URL: " + publicUrl);
                             updateNotification("Live: " + publicUrl);
                         } else if (line.toLowerCase(Locale.ROOT).contains("registered tunnel connection")) {
-                            tunnelStatus = "Named Cloudflare Tunnel connected";
+                            tunnelStatus = "Named Cloudflare Tunnel live (use your tunnel hostname + /mcp)";
                             addLog("Named tunnel connected");
                         }
                     }
@@ -564,6 +686,7 @@ public final class OceanMcpHostService extends Service {
         OceanLibraryStore lib = new OceanLibraryStore(this);
 
         if ("ocean_capabilities".equals(name)) {
+            boolean cfReady = CloudflaredInstaller.isInstalled(this);
             JSONObject out = new JSONObject()
                     .put("server", "ocean-mcp-host")
                     .put("protocolVersion", PROTOCOL_VERSION)
@@ -573,7 +696,10 @@ public final class OceanMcpHostService extends Service {
                     .put("approvalMode", approvalMode)
                     .put("batchApproved", batchApproved)
                     .put("viewportAvailable", true)
-                    .put("cloudflaredInstalled", new File(paths.prefix(), "bin/cloudflared").isFile())
+                    .put("cloudflaredInstalled", cfReady)
+                    .put("cloudflaredVersion", cfReady ? CloudflaredInstaller.getInstalledVersion(this) : "")
+                    .put("cloudflaredAutoInstall", true)
+                    .put("connectedProviderTools", ProviderTemplateRegistry.listConnectedTools(this).size())
                     .put("flareEngineReady", ensureFlareAssets().isFile());
             return textResult(out, false);
         }
