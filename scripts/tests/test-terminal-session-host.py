@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[2]
+production = root / 'android/app/src/main/java/studio/ocean/app/terminal/TerminalSession.java'
 with tempfile.TemporaryDirectory(prefix='ocean-session-test-') as temporary:
     work = Path(temporary)
     files = {
