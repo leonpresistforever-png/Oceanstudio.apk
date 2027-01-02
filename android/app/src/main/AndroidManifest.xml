@@ -76,7 +76,42 @@
         <activity android:name=".CrashDiagnosticsActivity" android:label="Crash Diagnostics" android:exported="false" />
         <activity android:name=".OceanForgeActivity" android:label="Ocean Forge" android:exported="false" />
         <activity android:name=".PlaygroundActivity" android:label="Playground" android:exported="false" android:theme="@style/AppTheme.NoActionBarLaunch" android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".OceanStudio3DActivity" android:label="Studio" android:exported="false" android:theme="@style/AppTheme.NoActionBarLaunch" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".OceanStudio3DActivity" android:label="Ocean 3D Studio" android:exported="false" android:theme="@style/AppTheme.NoActionBarLaunch" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name="io.github.rippelz.rustudio.RustudioActivity"
+            android:label="RoStudio"
+            android:exported="false"
+            android:process=":rostudio"
+            android:launchMode="singleTask"
+            android:screenOrientation="fullUser"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustNothing|stateHidden"
+            android:configChanges="mcc|mnc|locale|touchscreen|orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|colorMode"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="rustudio_android" />
+        </activity>
+        <provider
+            android:name="io.github.rippelz.rustudio.RustudioDocumentsProvider"
+            android:authorities="${applicationId}.rostudio.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+        <service
+            android:name="io.github.rippelz.rustudio.KeepAliveService"
+            android:process=":rostudio"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the active RoStudio 3D editor session, unsaved place state, and MCP server alive while switching between apps." />
+        </service>
         <activity android:name=".terminal.OceanTerminalDiagnosticsActivity" android:label="Ocean Terminal Diagnostics" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.diagnostics" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/diagnostic_file_paths" /></provider>
         <service android:name=".terminal.OceanTerminalRuntimeService" android:exported="false" />
@@ -109,6 +144,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
@@ -116,8 +152,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.vulkan.level" android:version="0" android:required="false" />
 </manifest>

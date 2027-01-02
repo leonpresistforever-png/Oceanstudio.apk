@@ -972,6 +972,7 @@ public class MainActivity extends AppCompatActivity {
         chatScrollView.setVisibility(View.VISIBLE);
 
         addUserMessageCard(prompt);
+        recordSharedMainEntry("user", "", prompt);
 
         LinearLayout agentCard = createAgentResponseCard();
         chatMessagesLayout.addView(agentCard);
@@ -1001,6 +1002,7 @@ public class MainActivity extends AppCompatActivity {
                 toolBox.setVisibility(View.VISIBLE);
                 currentTool[0] = new OceanToolCard(MainActivity.this, toolName, command);
                 toolBox.addView(currentTool[0]);
+                recordSharedMainEntry("tool", toolName, "▶ " + toolName + ": " + command);
                 scrollChatIfNearBottom();
             }
             @Override public void onToolOutput(String chunk) {
@@ -1021,6 +1023,7 @@ public class MainActivity extends AppCompatActivity {
                 } catch (Throwable t) {
                     responseView.setText(safeResponse);
                 }
+                recordSharedMainEntry("assistant", "", safeResponse);
                 thoughtView.setVisibility(View.GONE);
                 thoughtView.setShimmering(false);
                 setAgentBusy(false);
@@ -1031,7 +1034,9 @@ public class MainActivity extends AppCompatActivity {
             @Override public void onError(String error) {
                 CrashSurvival.mark("RENDER_AGENT_ERROR");
                 responseView.setVisibility(View.VISIBLE);
-                responseView.setText(error == null || error.isEmpty() ? "Request failed." : error);
+                String errText = error == null || error.isEmpty() ? "Request failed." : error;
+                responseView.setText(errText);
+                recordSharedMainEntry("error", "", errText);
                 thoughtView.setVisibility(View.GONE);
                 thoughtView.setShimmering(false);
                 setAgentBusy(false);
@@ -1158,6 +1163,8 @@ public class MainActivity extends AppCompatActivity {
         View slashMenu = findViewById(R.id.slash_menu);
         if (slashMenu != null) slashMenu.setVisibility(View.GONE);
         if (agentRunner != null) agentRunner.resetConversation();
+        OceanSharedChatStore.getInstance(this).clear();
+        lastSharedChatSig = "";
         if (chatMessagesLayout != null) chatMessagesLayout.removeAllViews();
         if (chatScrollView != null) {
             chatScrollView.scrollTo(0, 0);
@@ -1710,5 +1717,70 @@ public class MainActivity extends AppCompatActivity {
         for(int i=0;i<3;i++){View row=new View(this); row.setBackgroundResource(R.drawable.skeleton_background); LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,(int)(28*getResources().getDisplayMetrics().density)); if(i>0)p.topMargin=(int)(8*getResources().getDisplayMetrics().density); content.addView(row,p);}
         PopupWindow popup=new PopupWindow(content,(int)(270*getResources().getDisplayMetrics().density),ViewGroup.LayoutParams.WRAP_CONTENT,true); popup.setBackgroundDrawable(getDrawable(R.drawable.composer_background)); popup.setElevation(7f); popup.setOutsideTouchable(true); popup.showAsDropDown(anchor,0,-(int)(150*getResources().getDisplayMetrics().density),Gravity.START); content.setAlpha(0f); content.setTranslationY(7f); content.animate().alpha(1f).translationY(0f).setDuration(180).start();
         content.post(() -> { if(!popup.isShowing())return; content.animate().alpha(0f).setDuration(100).withEndAction(() -> { content.removeAllViews(); TextView title=new TextView(this); title.setText(R.string.no_models); title.setTextColor(getColor(R.color.ocean_ink)); title.setTextSize(15); title.setTypeface(null, Typeface.BOLD); TextView detail=new TextView(this); detail.setText(R.string.connect_models); detail.setTextColor(getColor(R.color.ocean_muted)); detail.setTextSize(13); detail.setPadding(0,8,0,0); content.addView(title); content.addView(detail); content.animate().alpha(1f).setDuration(150).start(); }).start(); });
+    }
+
+    private String lastSharedChatSig = "";
+
+    private void recordSharedMainEntry(String role, String toolName, String text) {
+        try {
+            OceanSharedChatStore store = OceanSharedChatStore.getInstance(this);
+            OceanSharedChatStore.Entry entry = store.append(role, "main", toolName, text);
+            lastSharedChatSig = entry.id + ":" + store.list().size();
+        } catch (Throwable ignored) {}
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        updateTopModelChip();
+        refreshAgentControlsSummary();
+        syncMainChatFromSharedStore();
+    }
+
+    private void syncMainChatFromSharedStore() {
+        if (agentRunner != null && agentRunner.isRunning()) return;
+        try {
+            java.util.List<OceanSharedChatStore.Entry> entries = OceanSharedChatStore.getInstance(this).list();
+            if (entries.isEmpty()) return;
+            String sig = entries.get(entries.size() - 1).id + ":" + entries.size();
+            if (sig.equals(lastSharedChatSig)) return;
+            lastSharedChatSig = sig;
+            if (contentFrame == null || chatMessagesLayout == null || chatScrollView == null) initChatContainer();
+            if (chatMessagesLayout == null || chatScrollView == null) return;
+            View home = findViewById(R.id.home_content);
+            if (home != null) home.setVisibility(View.GONE);
+            setRoboticEyeVisible(false);
+            chatScrollView.setVisibility(View.VISIBLE);
+            chatMessagesLayout.removeAllViews();
+            for (OceanSharedChatStore.Entry e : entries) {
+                if ("user".equals(e.role)) {
+                    String prefix = "playground".equals(e.source) ? "[Playground] " : "";
+                    addUserMessageCard(prefix + e.text);
+                } else {
+                    LinearLayout card = createAgentResponseCard();
+                    OceanShimmerTextView tv = card.findViewWithTag("THOUGHT_VIEW");
+                    if (tv != null) tv.setVisibility(View.GONE);
+                    TextView rv = card.findViewWithTag("RESPONSE_VIEW");
+                    if (rv != null) {
+                        rv.setVisibility(View.VISIBLE);
+                        if ("error".equals(e.role)) {
+                            rv.setTextColor(0xFFB3261E);
+                            rv.setText(e.text);
+                        } else if ("tool".equals(e.role)) {
+                            rv.setTextColor(0xFF0F766E);
+                            rv.setTypeface(Typeface.MONOSPACE);
+                            rv.setTextSize(11.5f);
+                            rv.setText(e.text);
+                        } else {
+                            rv.setTextColor(getColor(R.color.ocean_text_primary));
+                            String prefix = "playground".equals(e.source) ? "[Playground] " : "";
+                            try { rv.setText(OceanMessageText.render(prefix + e.text)); }
+                            catch (Throwable ignored) { rv.setText(prefix + e.text); }
+                        }
+                    }
+                    chatMessagesLayout.addView(card);
+                }
+            }
+            scrollChatToBottom();
+        } catch (Throwable ignored) {}
     }
 }

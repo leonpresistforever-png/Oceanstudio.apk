@@ -230,6 +230,20 @@ def prepareCanonicalShebangHelper = tasks.register('prepareCanonicalShebangHelpe
             file("$buildDir/generated/forgeAssets/ocean/forge/tools/ocean-fix-shebangs").absolutePath
 }
 tasks.named('preBuild').configure { dependsOn(prepareCanonicalShebangHelper) }
+def rostudioGeneratedAssets = file("$buildDir/generated/rostudioAssets")
+def rostudioRootDir = rootProject.projectDir.parentFile.toPath().resolve("rostudio").toFile()
+def prepareRoStudioResources = tasks.register("prepareRoStudioResources", Copy) {
+    from(new File(rostudioRootDir, "api-dump.json")) {
+        into "resources"
+    }
+    from(new File(rostudioRootDir, "plugins")) {
+        into "resources/plugins"
+    }
+    into rostudioGeneratedAssets
+}
+android.sourceSets.main.assets.srcDir(rostudioGeneratedAssets)
+tasks.named('preBuild').configure { dependsOn(prepareRoStudioResources) }
+
 prepareForgeSourceBundle.configure {
     dependsOn(prepareLlamaRuntime)
     dependsOn(prepareOllamaRuntime)

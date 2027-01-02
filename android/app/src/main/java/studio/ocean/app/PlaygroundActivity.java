@@ -111,9 +111,12 @@ public final class PlaygroundActivity extends Activity {
         syncWorkspaceAssetsAsync(false);
     }
 
+    private String lastSyncedChatSignature = "";
+
     @Override protected void onResume() {
         super.onResume();
         refreshSyncedState();
+        syncTranscriptFromSharedStore();
         syncWorkspaceAssetsAsync(false);
     }
 
@@ -176,10 +179,11 @@ public final class PlaygroundActivity extends Activity {
         rLp.rightMargin = dp(6);
         top.addView(robloxChip, rLp);
 
-        TextView studio = pill("◇  Studio");
-        studio.setTextColor(0xFFD0D0D0);
-        studio.setContentDescription("Studio");
-        studio.setOnClickListener(v -> startActivity(new Intent(this, OceanStudio3DActivity.class)));
+        TextView studio = pill("◇  RoStudio");
+        studio.setTextColor(MINT);
+        studio.setBackground(bg(MINT_BG, 16, MINT));
+        studio.setContentDescription("Open RoStudio");
+        studio.setOnClickListener(v -> studio.ocean.app.rostudio.RoStudioBridge.launch(this, null));
         top.addView(studio, new LinearLayout.LayoutParams(-2, dp(38)));
 
         FrameLayout body = new FrameLayout(this);
@@ -366,16 +370,19 @@ public final class PlaygroundActivity extends Activity {
         section.setPadding(dp(4), dp(18), 0, dp(6));
         drawer.addView(section, new LinearLayout.LayoutParams(-1, -2));
 
-        addDrawerItem("New playground", "Clear canvas and start fresh", null, () -> {
+        addDrawerItem("New playground", "Clear synced chat and start fresh", null, () -> {
             if (agentRunner.isRunning()) agentRunner.cancel();
             agentRunner.resetConversation();
+            OceanSharedChatStore.getInstance(this).clear();
             transcriptBox.removeAllViews();
             transcriptScroll.setVisibility(View.GONE);
             heroView.setVisibility(View.VISIBLE);
         });
+        addDrawerItem("RoStudio (Roblox)", "Full native 3D/Luau studio + MCP", null,
+                () -> studio.ocean.app.rostudio.RoStudioBridge.launch(this, null));
         drawerAssetsSub = addDrawerItem("Assets & Library", "Synced Terminal meshes, PNGs & Luau", null, this::showLibraryAssetsSheet);
         drawerToolsSub = addDrawerItem("Available Tools", "Run Roblox & connected MCP tools", null, this::showToolsSheet);
-        addDrawerItem("3D Studio", "Open Ocean 3D Scene & Viewport", null,
+        addDrawerItem("Ocean 3D Viewer", "Lightweight GLB / OBJ scene viewer", null,
                 () -> startActivity(new Intent(this, OceanStudio3DActivity.class)));
         addDrawerItem("Models & Providers", "Switch synced cloud or local model", null,
                 () -> startActivity(new Intent(this, ProvidersConnectActivity.class)));
@@ -799,10 +806,34 @@ public final class PlaygroundActivity extends Activity {
     }
 
     private void appendMessage(String role, String body) {
+        OceanSharedChatStore.Entry entry = OceanSharedChatStore.getInstance(this).append(role, "playground", "", body);
+        lastSyncedChatSignature = entry.id + ":" + OceanSharedChatStore.getInstance(this).list().size();
+        renderMessageCard(role, "playground", body);
+    }
+
+    private void syncTranscriptFromSharedStore() {
+        if (transcriptBox == null) return;
+        List<OceanSharedChatStore.Entry> entries = OceanSharedChatStore.getInstance(this).list();
+        String sig = entries.isEmpty() ? "" : (entries.get(entries.size() - 1).id + ":" + entries.size());
+        if (sig.equals(lastSyncedChatSignature)) return;
+        lastSyncedChatSignature = sig;
+        transcriptBox.removeAllViews();
+        if (entries.isEmpty()) {
+            if (heroView != null) heroView.setVisibility(View.VISIBLE);
+            if (transcriptScroll != null) transcriptScroll.setVisibility(View.GONE);
+            return;
+        }
+        for (OceanSharedChatStore.Entry e : entries) {
+            renderMessageCard(e.role, e.source, e.text);
+        }
+    }
+
+    private void renderMessageCard(String role, String source, String body) {
         if (heroView != null) heroView.setVisibility(View.GONE);
         if (transcriptScroll != null) transcriptScroll.setVisibility(View.VISIBLE);
         TextView card = new TextView(this);
-        card.setText(body);
+        String prefix = "main".equals(source) && ("user".equals(role) || "assistant".equals(role)) ? "[Main] " : "";
+        card.setText(prefix + body);
         card.setTextSize("tool".equals(role) ? 11.5f : 13.5f);
         card.setPadding(dp(12), dp(10), dp(12), dp(10));
         if ("user".equals(role)) {

@@ -198,8 +198,10 @@ public final class OceanAgentRunner {
                             }
                             studio.ocean.app.models.local.LocalModel localModel = config.provider.equals("local") ? lmm.getConnectedModel() : null;
                             studio.ocean.app.models.local.LocalGenerationSettings localSettings = localModel == null ? null : lmm.generationSettings(localModel);
+                            org.json.JSONArray extraTools = OceanConnectedToolBridge.buildExtraToolDeclarations(context, mcpClientManager);
                             String digest = (decision != null ? decision.connection.id : byokManager.configurationDigest())
                                     + "|" + config.provider + "|" + config.model + "|" + config.baseUrl + "|" + agentSettings.signature(context)
+                                    + "|ext:" + extraTools.length()
                                     + (localSettings == null ? "" : "|" + localSettings.signature());
                             if (conversation == null || !digest.equals(conversationDigest)) {
                                 conversation = localSettings == null
@@ -207,11 +209,16 @@ public final class OceanAgentRunner {
                                         : new OceanAgentConversation(config.provider, config.model, localSettings.temperature, localSettings.topP, localSettings.maxTokens,
                                                 agentSettings.maxRounds(), agentSettings.maxToolCalls(), localSettings.keepContext, "default", agentSettings.userInstructions())
                                                 .withLocalTools(localSettings.tools);
+                                conversation.withExtraTools(extraTools);
                                 conversationDigest = digest;
                             }
                             status(callback, "Working with " + config.model + "…");
                             result = conversation.run(text, body -> { CrashSurvival.mark("PROVIDER_REQUEST"); JSONObject reply=send(config,body); CrashSurvival.mark("PROVIDER_RESPONSE_RECEIVED"); return reply; }, (name, args) -> {
                             CrashSurvival.mark("EXECUTE_AGENT_TOOL");
+                            if (OceanConnectedToolBridge.handles(name)) {
+                                return runRuntimeTool("Connected tool", name, callback,
+                                        () -> OceanConnectedToolBridge.execute(context, name, args));
+                            }
                             if (mcpClientManager.isMcpTool(name)) {
                                 return runRuntimeTool("MCP tool", name, callback, () -> {
                                     try {

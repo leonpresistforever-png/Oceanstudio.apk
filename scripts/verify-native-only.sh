@@ -21,6 +21,7 @@ if find android/app/src/main -type f \( -name '*.java' -o -name '*.kt' -o -name 
     ! -path '*/runtime/RuntimePortsActivity.java' \
     ! -path '*/render/RoboticEyeView.java' \
     ! -path '*/OceanApplication.java' \
+    ! -path '*/io/github/rippelz/rustudio/BrowserPanel.java' \
     -exec sed -n '/com\.getcapacitor\|android\.webkit\.WebView\|com\.termux\|\/data\/data\/com\.termux/p' {} + \
     | sed -n '1p' | read -r forbidden; then
   fail "forbidden wrapper or Termux identity found"

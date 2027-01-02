@@ -14,6 +14,11 @@ Ocean.studio for Android uses the following Apache-2.0, MIT, or BSD-compatible l
 | [JUnit](https://junit.org/) | EPL-2.0 (test only) | Unit tests |
 | [AndroidX Test / Espresso](https://developer.android.com/training/testing) | Apache-2.0 | Instrumentation tests |
 | [org.json](https://github.com/stleary/JSON-java) (test) | Public domain | Unit test JSON |
+| [rustudio](https://github.com/rustudio-org/rustudio) (`v0.11.5`, branded **RoStudio**) | **GPL-3.0-only** | Embedded native Roblox-compatible 3D/Luau studio engine (`rostudio/`, license preserved at `rostudio/LICENSE`) |
+
+## RoStudio (GPL-3.0-only)
+
+OceanStudio embeds the full source tree of `rustudio-org/rustudio` (`v0.11.5`) under `rostudio/`, branded as **RoStudio** in user-facing surfaces and wired to OceanStudio's MCP host, AI model gateway (`/v1`), and encrypted Roblox session vault. The original GPL-3.0 license and credits remain intact at `rostudio/LICENSE` and `rostudio/CREDITS.md`. Corresponding source for all RoStudio modifications is kept in this repository.
 
 ## Browser design notes
 

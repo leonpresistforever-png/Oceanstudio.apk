@@ -82,8 +82,73 @@ jobs:
           java -cp "$RUNNER_TEMP/ollama-classes:$RUNNER_TEMP/json.jar" OllamaIntegrationCheck \
             "$RUNNER_TEMP/ollama-integration/ollama-host" \
             "$RUNNER_TEMP/ollama-integration/backend/bin/llama-server" "$RUNNER_TEMP/stories.gguf"
+  build-rostudio:
+    name: Build RoStudio Android engine (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rostudio
+          key: rostudio-arm64-android-release
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+          log-accepted-android-sdk-licenses: false
+      - name: Install Android NDK 27
+        run: |
+          sdkmanager --install "ndk;27.0.12077973"
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+      - name: Build librustudio_android.so (release-android)
+        working-directory: rostudio
+        run: |
+          set -euo pipefail
+          API_LEVEL=28
+          NDK="$ANDROID_HOME/ndk/27.0.12077973"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC_BIN="$TOOLCHAIN/aarch64-linux-android${API_LEVEL}-clang"
+          CXX_BIN="$TOOLCHAIN/aarch64-linux-android${API_LEVEL}-clang++"
+          AR_BIN="$TOOLCHAIN/llvm-ar"
+          env \
+            "CC_aarch64_linux_android=$CC_BIN" \
+            "CXX_aarch64_linux_android=$CXX_BIN" \
+            "AR_aarch64_linux_android=$AR_BIN" \
+            "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_BIN" \
+            "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
+            cargo build -p rustudio-android --profile release-android --locked --target aarch64-linux-android
+          mkdir -p "$RUNNER_TEMP/rostudio-jni"
+          cp target/aarch64-linux-android/release-android/librustudio_android.so "$RUNNER_TEMP/rostudio-jni/librustudio_android.so"
+          if [ -x "$TOOLCHAIN/llvm-strip" ]; then
+            "$TOOLCHAIN/llvm-strip" --strip-unneeded "$RUNNER_TEMP/rostudio-jni/librustudio_android.so"
+          fi
+          if "$TOOLCHAIN/llvm-readelf" -d "$RUNNER_TEMP/rostudio-jni/librustudio_android.so" | grep -q "libc++_shared.so"; then
+            cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$RUNNER_TEMP/rostudio-jni/libc++_shared.so"
+          fi
+          python3 - "$RUNNER_TEMP/rostudio-jni" <<'PY'
+          import pathlib, struct, sys
+          for p in sorted(pathlib.Path(sys.argv[1]).glob('*.so')):
+              elf = p.read_bytes()
+              off = struct.unpack_from('<Q', elf, 32)[0]
+              sz, cnt = struct.unpack_from('<HH', elf, 54)
+              aligns = [struct.unpack_from('<Q', elf, off + i * sz + 48)[0] for i in range(cnt) if struct.unpack_from('<I', elf, off + i * sz)[0] == 1]
+              print(p.name, 'size=', len(elf), 'min_align=', min(aligns) if aligns else 0)
+              assert aligns and min(aligns) >= 16384, f'{p.name} lacks 16 KB alignment: {aligns}'
+          PY
+          ls -lh "$RUNNER_TEMP/rostudio-jni"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rostudio-arm64-jni
+          path: ${{ runner.temp }}/rostudio-jni/*.so
+          retention-days: 7
+
   build-apk:
     name: Build Android APK
+    needs: [build-rostudio]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
@@ -149,6 +214,12 @@ jobs:
       - name: Build official Android Ollama server and CPU backend
         run: bash scripts/build-android-ollama.sh
 
+      - name: Stage RoStudio arm64 native engine
+        uses: actions/download-artifact@v4
+        with:
+          name: rostudio-arm64-jni
+          path: android/app/src/main/jniLibs/arm64-v8a
+
       - name: Build debug APK (Gradle)
         working-directory: android
         env:
@@ -175,6 +246,8 @@ jobs:
           grep -Fxq 'lib/arm64-v8a/liboceanstudio_ext.so' <<< "$APK_CONTENTS"
           grep -Fxq 'lib/arm64-v8a/liboceanpty.so' <<< "$APK_CONTENTS"
           grep -Fxq 'lib/arm64-v8a/libllama-server.so' <<< "$APK_CONTENTS"
+          grep -Fxq 'lib/arm64-v8a/librustudio_android.so' <<< "$APK_CONTENTS"
+          grep -Fxq 'assets/resources/api-dump.json' <<< "$APK_CONTENTS"
           grep -Fxq 'assets/ocean/gateway/ocean-gateway' <<< "$APK_CONTENTS"
           test "$(unzip -p "$APK" lib/arm64-v8a/libllama-server.so | sha256sum | cut -d' ' -f1)" = \
             "$(sha256sum android/app/src/main/jniLibs/arm64-v8a/libllama-server.so | cut -d' ' -f1)"
@@ -258,13 +331,11 @@ jobs:
           Test APK built and verified from commit \`${GITHUB_SHA:0:8}\`.
 
           #### What's New in v${VERSION}:
-          - **Local inference**: Bundles official Ollama and its CPU backend alongside llama.cpp. Start Ollama Server waits for readiness before GGUF import, model load and generated-text verification. Foreground service startup is acknowledged; stale exits cannot stop replacement servers. Selected models can reconnect automatically.
-          - **Local model controls**: The right drawer uses separate per-model context, output, temperature, Top P, Top K, repetition and thread controls while a connected local model is selected. Runtime allocation is probed after reload. Unsupported tools are omitted, llama.cpp prompts use real tokenization and complete old exchanges are trimmed to fit. Model changes invalidate the conversation cache.
-          - **Independent Ocean gateway**: Installs Ocean's own packaged Node server without npm or OmniRoute. It exposes a local /v1 endpoint, opens provider authorization in the browser and receives a validated loopback callback that returns to the app. Codex uses S256 PKCE; each provider uses its registered OAuth grant.
-          - **Connected-account fallback**: Ocean's original gateway translates provider requests and streamed responses, refreshes tokens using their issuing client and retries permitted connected accounts before streaming starts. Account state uses AES-256-GCM; inference keys are separate from management sessions. Subscription quotas come from provider responses.
-          - **Terminal compatibility**: Repairs copied npm/npx entry points from older builds, preserves valid launcher links and complete script contents, and keeps existing env implementations.
-          - **Package catalogue**: Bundles a verified signed APT catalogue containing the additive upstream dependencies and independent gateway package. Existing package archives remain available.
-          - **Verification scope**: Real gateway installation/routes, official Ollama inference/reconnect, unit tests, APK signing and arm64/16 KB ABI checks all pass before publication. A user's live provider consent and subscription quota require completing account login on their device.
+          - **RoStudio (embedded `rustudio-org/rustudio` v0.11.5, GPL-3.0)**: Full source tree vendored under `rostudio/` and compiled into `librustudio_android.so` (16 KB ELF aligned) inside an isolated `:rostudio` process. Tap **`◇ RoStudio`** in Playground to launch with Ocean MCP (`127.0.0.1:44755`), Ocean's Cloudflare relay default, synced `/v1` AI model gateway config, and optional encrypted Roblox session sync wired.
+          - **Synced Main ↔ Playground Chat & Dynamic Connected Tools**: Both chats share `OceanSharedChatStore` and `OceanConnectedToolBridge`, exposing connected external MCP tools, `list_connected_tools`, `call_provider_tool` (with Roblox `X-CSRF-TOKEN` retry), `list_library_assets`, `open_rostudio`, and `rostudio_mcp` directly to the active model.
+          - **Antigravity, Groq, Cookie Saver & Cloudflare MCP fixes**: Updated pinned gateway to `31c1443` (`ANTIGRAVITY` `ide_type` + `aicode-consumers` fallback), Groq Bearer/cookie guards, `SmartRouter.isChatCapable`, `ProviderExecutionEngine` normalizer, expanded Cookie Saver OAuth/key sealing with Manage editor, `OceanLibraryStore.scanAndSyncWorkspace`, and pre-wired live Cloudflare MCP relay (`https://ocean-mcp-relay.effectcraft-mcp.workers.dev`).
+          - **Local inference**: Bundles official Ollama and its CPU backend alongside llama.cpp. Start Ollama Server waits for readiness before GGUF import, model load and generated-text verification.
+          - **Verification scope**: Real gateway installation/routes, official Ollama inference/reconnect, RoStudio `librustudio_android.so` 16 KB ELF build, unit tests, APK signing and arm64 ABI checks all pass before publication. Live provider consent, WebView/Keystore capture, and GPU rendering on Vulkan/GLES require testing on a physical Android device.
 
           #### Installation Note:
           This is a debug-signed test build. Android will reject updating an installation with a different certificate. Preserve your existing app data; an update compatible with that installation requires its original signing key.
