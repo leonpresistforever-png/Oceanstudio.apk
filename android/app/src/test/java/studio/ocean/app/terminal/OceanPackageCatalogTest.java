@@ -176,4 +176,23 @@ public final class OceanPackageCatalogTest {
         catch (IOException expected) { assertTrue(expected.getMessage().contains("integrity")); }
         assertArrayEquals(previousKey(), Files.readAllBytes(key));
     }
+
+    @Test public void conflictingTrustedGpgSignedByIsReconciledToKeyrings() throws Exception {
+        File prefix = temporary.newFolder();
+        assertTrue(OceanPackageCatalog.prepare(prefix, source()));
+        Path mainSources = prefix.toPath().resolve("etc/apt/sources.list");
+        String repo = "https://raw.githubusercontent.com/leonpresistforever-png/Oceanstudio-packages/main/apt";
+        write(mainSources,
+                "# Official Ocean Studio signed APT repository\n"
+                        + "deb [signed-by=/data/data/studio.ocean.app/files/usr/etc/apt/trusted.gpg.d/ocean.gpg] " + repo + " stable main\n"
+                        + "deb [signed-by=/data/data/studio.ocean.app/files/usr/etc/apt/trusted.gpg.d/ocean.gpg] https://custom.example.org/apt stable main\n");
+        assertTrue(OceanPackageCatalog.prepare(prefix, source()));
+        String fixed = read(mainSources);
+        String expectedCanonical = new File(prefix, "etc/apt/keyrings/ocean.gpg").getAbsolutePath();
+        assertTrue("Ocean repo normalized to keyrings/ocean.gpg",
+                fixed.contains("signed-by=" + expectedCanonical + "] " + repo + " stable main"));
+        assertTrue("Custom repo preserved untouched",
+                fixed.contains("trusted.gpg.d/ocean.gpg] https://custom.example.org/apt stable main"));
+        assertFalse("Idempotent on second run", OceanPackageCatalog.prepare(prefix, source()));
+    }
 }

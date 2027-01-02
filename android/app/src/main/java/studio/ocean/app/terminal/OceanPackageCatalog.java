@@ -54,11 +54,12 @@ public final class OceanPackageCatalog {
         }
         File lists = new File(prefix, "var/lib/apt/lists");
         Files.createDirectories(new File(lists, "partial").toPath());
+        boolean reconciled = reconcileConflictingSignedBy(prefix, repository);
         String indexName = listPrefix + "main_binary-aarch64_Packages";
         String bundledHash = required(metadata, "packages_sha256");
         // Index ownership and archive-key migration are independent. A current
         // compressed APT list must not prevent rotation of a known bundled key.
-        if (hasIndex(lists, indexName, bundledHash) && !hasPreviousKey(prefix)) return false;
+        if (hasIndex(lists, indexName, bundledHash) && !hasPreviousKey(prefix)) return reconciled;
         try (FileChannel channel = FileChannel.open(new File(lists, "lock").toPath(),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
             FileLock lock;
@@ -103,6 +104,60 @@ public final class OceanPackageCatalog {
                 return true;
             } finally { lock.release(); }
         }
+    }
+
+    /**
+     * Repairs the Signed-By conflict when an upgraded Ocean 'apt' conffile sets
+     * trusted.gpg.d/ocean.gpg while OceanPackageCatalog's ocean.list uses keyrings/ocean.gpg
+     * for the exact same official Ocean repository URL. Never alters user repositories or keys.
+     */
+    private static boolean reconcileConflictingSignedBy(File prefix, String repository) throws IOException {
+        File canonicalKeyring = new File(prefix, "etc/apt/keyrings/ocean.gpg");
+        File legacyKeyring = new File(prefix, "etc/apt/trusted.gpg.d/ocean.gpg");
+        String canonicalPath = canonicalKeyring.getAbsolutePath();
+        String legacyPath = legacyKeyring.getAbsolutePath();
+        String normalizedRepo = repository.endsWith("/") ? repository.substring(0, repository.length() - 1) : repository;
+
+        boolean changed = false;
+        File mainList = new File(prefix, "etc/apt/sources.list");
+        changed |= reconcileSourcesFile(mainList, normalizedRepo, legacyPath, canonicalPath);
+
+        File listDir = new File(prefix, "etc/apt/sources.list.d");
+        File[] extras = listDir.isDirectory() ? listDir.listFiles() : null;
+        if (extras != null) {
+            for (File f : extras) {
+                if (f.isFile() && f.getName().endsWith(".list")) {
+                    changed |= reconcileSourcesFile(f, normalizedRepo, legacyPath, canonicalPath);
+                }
+            }
+        }
+        return changed;
+    }
+
+    private static boolean reconcileSourcesFile(File file, String normalizedRepo,
+                                                String legacyPath, String canonicalPath) throws IOException {
+        if (!file.isFile() || Files.isSymbolicLink(file.toPath())) return false;
+        String original = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        if (!original.contains("trusted.gpg.d/ocean.gpg") || !original.contains(normalizedRepo)) return false;
+
+        String[] lines = original.split("\n", -1);
+        boolean modified = false;
+        StringBuilder out = new StringBuilder(original.length() + 32);
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            String trimmed = line.trim();
+            if (!trimmed.startsWith("#") && trimmed.contains(normalizedRepo) && trimmed.contains("trusted.gpg.d/ocean.gpg")) {
+                line = line.replace(legacyPath, canonicalPath)
+                        .replace("/data/data/studio.ocean.app/files/usr/etc/apt/trusted.gpg.d/ocean.gpg", canonicalPath)
+                        .replace("/data/user/0/studio.ocean.app/files/usr/etc/apt/trusted.gpg.d/ocean.gpg", canonicalPath);
+                modified = true;
+            }
+            out.append(line);
+            if (i < lines.length - 1) out.append('\n');
+        }
+        if (!modified) return false;
+        atomicWrite(file, out.toString().getBytes(StandardCharsets.UTF_8));
+        return true;
     }
 
     private static boolean hasPreviousKey(File prefix) throws IOException {
