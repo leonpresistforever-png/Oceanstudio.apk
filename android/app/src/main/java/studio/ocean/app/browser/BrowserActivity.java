@@ -434,7 +434,7 @@ public final class BrowserActivity extends AppCompatActivity {
         boolean isOceanCb = "ocean".equals(scheme)
                 && ("auth".equals(host) || "gateway".equals(host));
         if (!isLoopbackCb && !isOceanCb) return false;
-        String rawQuery = uri.getRawQuery() == null ? "" : uri.getRawQuery();
+        String rawQuery = uri.getEncodedQuery() == null ? "" : uri.getEncodedQuery();
         if (!rawQuery.contains("code=") && !rawQuery.contains("error=") && !"gateway".equals(host)) {
             return false;
         }
