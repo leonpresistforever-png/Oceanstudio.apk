@@ -53,13 +53,13 @@ public final class SmartRouter {
             return null;
         }
 
-        // Rule 1: Route among VERIFIED_CONNECTED connections only
+        // Rule 1: Route among VERIFIED_CONNECTED chat-capable connections only
         List<ProviderConnection> verified = new ArrayList<>();
         boolean hasCloudConnected = false;
         ProviderConnection localConnected = null;
 
         for (ProviderConnection conn : activeConnections) {
-            if (conn.status == ConnectionStatus.CONNECTED) {
+            if (conn.status == ConnectionStatus.CONNECTED && isChatCapable(conn)) {
                 verified.add(conn);
                 if (conn.strategy == AuthStrategy.LOCAL) {
                     localConnected = conn;
@@ -176,5 +176,15 @@ public final class SmartRouter {
             }
         }
         return conn.selectedModel != null && !conn.selectedModel.isEmpty() ? conn.selectedModel : "default";
+    }
+
+    public static boolean isChatCapable(@Nullable ProviderConnection conn) {
+        if (conn == null) return false;
+        if (conn.scopes != null && conn.scopes.contains("session:cookie")) return false;
+        String id = conn.providerId == null ? "" : conn.providerId.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("roblox".equals(id) || "cloudflare".equals(id) || "vercel".equals(id) || "github".equals(id)) {
+            return false;
+        }
+        return true;
     }
 }

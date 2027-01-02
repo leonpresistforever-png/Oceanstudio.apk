@@ -307,6 +307,9 @@ public final class BrowserActivity extends AppCompatActivity {
                 hideError();
                 updateUrlBar(url);
                 trackAuthPageIfApplicable(url);
+                if (BrowserCookieVaultStore.isEnabled(BrowserActivity.this)) {
+                    captureIfCookieSaverEnabled(url);
+                }
             }
 
             @Override
@@ -676,20 +679,48 @@ public final class BrowserActivity extends AppCompatActivity {
         } catch (Throwable ignored) {
             return;
         }
-        if (!path.equals("/api/auth/session") && !path.equals("/auth/session")) return;
-        webView.evaluateJavascript("(function(){try{return document.body?document.body.innerText:'';}catch(e){return '';}})()", raw -> {
-            if (!BrowserCookieVaultStore.isEnabled(BrowserActivity.this) || raw == null || raw.length() < 10 || raw.length() > 65536) return;
+        if (!path.equals("/api/auth/session") && !path.equals("/auth/session")
+                && !path.equals("/oauth/token") && !path.equals("/api/v1/user")
+                && !path.equals("/v1/users/authenticated")) return;
+        webView.evaluateJavascript("(function(){try{var c=document.querySelector('meta[name=\"csrf-token\"]');return JSON.stringify({t:document.body?document.body.innerText:'',csrf:c?c.getAttribute('content'):''});}catch(e){return '';}})()", raw -> {
+            if (!BrowserCookieVaultStore.isEnabled(BrowserActivity.this) || raw == null || raw.length() < 10 || raw.length() > 131072) return;
             try {
-                String text = new org.json.JSONTokener(raw).nextValue().toString().trim();
-                if (!text.startsWith("{") || !text.endsWith("}")) return;
-                org.json.JSONObject obj = new org.json.JSONObject(text);
-                if (obj.length() == 0) return;
-                boolean hasAuthKey = obj.has("user") || obj.has("accessToken") || obj.has("access_token")
-                        || obj.has("session") || obj.has("token") || obj.has("client_id") || obj.has("client_secret");
-                if (!hasAuthKey) return;
-                org.json.JSONObject wrapper = new org.json.JSONObject().put("session_json", text);
-                if (obj.has("client_id")) wrapper.put("client_id", obj.optString("client_id", ""));
-                if (obj.has("client_secret")) wrapper.put("client_secret", obj.optString("client_secret", ""));
+                String decoded = new org.json.JSONTokener(raw).nextValue().toString();
+                org.json.JSONObject env = new org.json.JSONObject(decoded);
+                String text = env.optString("t", "").trim();
+                String csrf = env.optString("csrf", "").trim();
+                org.json.JSONObject wrapper = new org.json.JSONObject();
+                boolean hasAny = false;
+                if (!csrf.isEmpty()) {
+                    wrapper.put("csrf_token", csrf);
+                    hasAny = true;
+                }
+                if (text.startsWith("{") && text.endsWith("}")) {
+                    org.json.JSONObject obj = new org.json.JSONObject(text);
+                    boolean hasAuthKey = obj.has("user") || obj.has("accessToken") || obj.has("access_token")
+                            || obj.has("id_token") || obj.has("refresh_token")
+                            || obj.has("session") || obj.has("token")
+                            || obj.has("client_id") || obj.has("clientId")
+                            || obj.has("client_secret") || obj.has("clientSecret")
+                            || (obj.has("id") && obj.has("name"));
+                    if (hasAuthKey) {
+                        wrapper.put("session_json", text);
+                        if (obj.has("client_id")) wrapper.put("client_id", obj.optString("client_id", ""));
+                        if (obj.has("clientId")) wrapper.put("client_id", obj.optString("clientId", ""));
+                        if (obj.has("client_secret")) wrapper.put("client_secret", obj.optString("client_secret", ""));
+                        if (obj.has("clientSecret")) wrapper.put("client_secret", obj.optString("clientSecret", ""));
+                        if (obj.has("access_token")) wrapper.put("access_token", obj.optString("access_token", ""));
+                        if (obj.has("accessToken")) wrapper.put("access_token", obj.optString("accessToken", ""));
+                        if (obj.has("id_token")) wrapper.put("id_token", obj.optString("id_token", ""));
+                        if (obj.has("refresh_token")) wrapper.put("refresh_token", obj.optString("refresh_token", ""));
+                        if (obj.has("redirect_uri")) wrapper.put("redirect_uri", obj.optString("redirect_uri", ""));
+                        if (obj.has("scope")) wrapper.put("scope", obj.optString("scope", ""));
+                        if (obj.has("token_url")) wrapper.put("token_url", obj.optString("token_url", ""));
+                        if (obj.has("authorize_url")) wrapper.put("authorize_url", obj.optString("authorize_url", ""));
+                        hasAny = true;
+                    }
+                }
+                if (!hasAny) return;
                 BrowserCookieVaultStore.SaveResult res = BrowserCookieVaultStore.saveOrRotate(
                         BrowserActivity.this, origin, loginUrl, url, null, wrapper.toString(), true);
                 if (res.saved && res.entry != null) {
@@ -703,7 +734,8 @@ public final class BrowserActivity extends AppCompatActivity {
     private void showCookieSavedBanner(@NonNull BrowserCookieVaultStore.SavedEntry entry, boolean rotated) {
         if (cookieSavedBar == null || cookieSavedText == null) return;
         String verb = rotated ? "↻ Updated encrypted session for " : "✓ Saved encrypted session for ";
-        String extra = entry.hasOAuthMeta ? " (+ OAuth meta)" : "";
+        String extra = entry.hasClientId || entry.hasClientSecret ? " (+ OAuth client)"
+                : (entry.hasAuthToken ? " (+ token)" : (entry.hasOAuthMeta ? " (+ OAuth meta)" : ""));
         cookieSavedText.setText(verb + entry.domain + extra);
         cookieSavedBar.setVisibility(View.VISIBLE);
     }
@@ -734,7 +766,7 @@ public final class BrowserActivity extends AppCompatActivity {
         sheet.addView(handle, hLp);
 
         TextView title = new TextView(this);
-        title.setText("Saved Browser Sessions");
+        title.setText("Saved Browser Sessions & OAuth");
         title.setTextColor(getColor(R.color.ocean_ink));
         title.setTextSize(18f);
         title.setTypeface(null, Typeface.BOLD);
@@ -743,7 +775,7 @@ public final class BrowserActivity extends AppCompatActivity {
         boolean saverOn = BrowserCookieVaultStore.isEnabled(this);
         TextView subtitle = new TextView(this);
         subtitle.setText("Cookie Saver: " + (saverOn ? "ON" : "OFF")
-                + " · Encrypted in Android Keystore (AES-256-GCM). Raw cookies are never shown.");
+                + " · Cookies, Client ID, Client Secret, Auth Tokens & endpoints are sealed strictly inside Android Keystore (AES-256-GCM). Raw secret values are never shown.");
         subtitle.setTextColor(getColor(R.color.ocean_muted));
         subtitle.setTextSize(11.5f);
         subtitle.setPadding(0, (int) (4 * density), 0, (int) (12 * density));
@@ -783,19 +815,27 @@ public final class BrowserActivity extends AppCompatActivity {
                 cLp.bottomMargin = (int) (10 * density);
 
                 TextView dom = new TextView(this);
-                dom.setText(e.domain + (e.hasOAuthMeta ? "  [OAuth Meta]" : "") + (e.hasSessionJson ? "  [Session JSON]" : ""));
+                dom.setText(e.domain);
                 dom.setTextColor(getColor(R.color.ocean_ink));
-                dom.setTextSize(13.5f);
+                dom.setTextSize(14f);
                 dom.setTypeface(null, Typeface.BOLD);
                 card.addView(dom);
+
+                TextView flags = new TextView(this);
+                flags.setText(e.sealedFieldsSummary());
+                flags.setTextColor(0xFF0F766E);
+                flags.setTextSize(11f);
+                flags.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                flags.setPadding(0, (int) (3 * density), 0, (int) (2 * density));
+                card.addView(flags);
 
                 TextView meta = new TextView(this);
                 String loginStr = e.loginUrl.isEmpty() ? e.origin : e.loginUrl;
                 String ts = e.capturedAtMs > 0 ? fmt.format(new Date(e.capturedAtMs)) : "unknown";
-                meta.setText("Login: " + loginStr + "\nSaved: " + ts + " · " + e.cookieCount + " cookies (values sealed)");
+                meta.setText("Login: " + loginStr + "\nSaved: " + ts + " · Sealed in Keystore (raw values hidden)");
                 meta.setTextColor(getColor(R.color.ocean_muted));
                 meta.setTextSize(11f);
-                meta.setPadding(0, (int) (3 * density), 0, (int) (8 * density));
+                meta.setPadding(0, (int) (2 * density), 0, (int) (8 * density));
                 card.addView(meta);
 
                 LinearLayout row = new LinearLayout(this);
@@ -803,7 +843,7 @@ public final class BrowserActivity extends AppCompatActivity {
 
                 Button useBtn = new Button(this);
                 useBtn.setAllCaps(false);
-                useBtn.setText("Use in Providers");
+                useBtn.setText("Use");
                 useBtn.setTextSize(11.5f);
                 useBtn.setBackgroundResource(R.drawable.primary_button_background);
                 useBtn.setTextColor(getColor(R.color.ocean_background));
@@ -814,6 +854,20 @@ public final class BrowserActivity extends AppCompatActivity {
                 LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(0, (int) (36 * density), 1f);
                 uLp.setMarginEnd((int) (6 * density));
                 row.addView(useBtn, uLp);
+
+                Button editBtn = new Button(this);
+                editBtn.setAllCaps(false);
+                editBtn.setText("OAuth / Keys");
+                editBtn.setTextSize(11f);
+                editBtn.setBackgroundResource(R.drawable.button_secondary);
+                editBtn.setTextColor(getColor(R.color.ocean_ink));
+                editBtn.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    showEditSavedOAuthMetaSheet(e);
+                });
+                LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(0, (int) (36 * density), 1.15f);
+                eLp.setMarginEnd((int) (6 * density));
+                row.addView(editBtn, eLp);
 
                 Button delBtn = new Button(this);
                 delBtn.setAllCaps(false);
@@ -827,7 +881,7 @@ public final class BrowserActivity extends AppCompatActivity {
                     dialog.dismiss();
                     showManageSavedCookieVaultSheet();
                 });
-                row.addView(delBtn, new LinearLayout.LayoutParams(0, (int) (36 * density), 0.7f));
+                row.addView(delBtn, new LinearLayout.LayoutParams(0, (int) (36 * density), 0.85f));
                 card.addView(row);
 
                 sheet.addView(card, cLp);
@@ -844,8 +898,8 @@ public final class BrowserActivity extends AppCompatActivity {
                 Toast.makeText(this, "All saved encrypted browser sessions wiped", Toast.LENGTH_SHORT).show();
                 dialog.dismiss();
             });
-            LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (44 * density));
-            wLp.bottomMargin = (int) (8 * density);
+            LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (42 * density));
+            wLp.topMargin = (int) (4 * density);
             sheet.addView(wipeBtn, wLp);
         }
 
@@ -855,17 +909,96 @@ public final class BrowserActivity extends AppCompatActivity {
         closeBtn.setBackgroundResource(R.drawable.button_secondary);
         closeBtn.setTextColor(getColor(R.color.ocean_ink));
         closeBtn.setOnClickListener(v -> dialog.dismiss());
-        sheet.addView(closeBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (44 * density)));
+        LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (42 * density));
+        clLp.topMargin = (int) (8 * density);
+        sheet.addView(closeBtn, clLp);
 
         scroll.addView(sheet);
         dialog.setContentView(scroll);
-        Window w = dialog.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawableResource(android.R.color.transparent);
-            w.setGravity(Gravity.BOTTOM);
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dialog.getWindow().setGravity(Gravity.BOTTOM);
         }
         dialog.show();
+    }
+
+    private void showEditSavedOAuthMetaSheet(@NonNull BrowserCookieVaultStore.SavedEntry entry) {
+        float density = getResources().getDisplayMetrics().density;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+
+        TextView note = new TextView(this);
+        note.setText("Leave any field blank to keep its existing sealed value. All values are encrypted in Android Keystore (AES-256-GCM) and never printed in logs.");
+        note.setTextColor(getColor(R.color.ocean_muted));
+        note.setTextSize(11.5f);
+        note.setPadding(0, 0, 0, (int) (10 * density));
+        form.addView(note);
+
+        EditText clientIdIn = vaultInput("Client ID" + (entry.hasClientId ? " (already saved)" : ""), false);
+        EditText clientSecretIn = vaultInput("Client Secret" + (entry.hasClientSecret ? " (already saved)" : ""), true);
+        EditText authTokenIn = vaultInput("Bearer / Access Token" + (entry.hasAuthToken ? " (already saved)" : ""), true);
+        EditText redirectIn = vaultInput("Redirect URI (e.g. ocean://auth/callback)", false);
+        EditText authUrlIn = vaultInput("Authorize URL (https://...)", false);
+        EditText tokenUrlIn = vaultInput("Token URL (https://...)", false);
+        EditText scopeIn = vaultInput("Scopes (optional)", false);
+
+        for (EditText et : new EditText[]{clientIdIn, clientSecretIn, authTokenIn, redirectIn, authUrlIn, tokenUrlIn, scopeIn}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = (int) (8 * density);
+            form.addView(et, lp);
+        }
+
+        OceanModal.create(this)
+                .setTitle("OAuth & Keys · " + entry.domain)
+                .setExplanation("Sealed fields: " + entry.sealedFieldsSummary())
+                .setCustomView(form)
+                .setPositiveButton("Save Encrypted", v -> {
+                    try {
+                        org.json.JSONObject obj = new org.json.JSONObject();
+                        putIfNotEmpty(obj, "client_id", clientIdIn.getText().toString());
+                        putIfNotEmpty(obj, "client_secret", clientSecretIn.getText().toString());
+                        putIfNotEmpty(obj, "access_token", authTokenIn.getText().toString());
+                        putIfNotEmpty(obj, "redirect_uri", redirectIn.getText().toString());
+                        putIfNotEmpty(obj, "authorize_url", authUrlIn.getText().toString());
+                        putIfNotEmpty(obj, "token_url", tokenUrlIn.getText().toString());
+                        putIfNotEmpty(obj, "scope", scopeIn.getText().toString());
+                        if (obj.length() == 0) {
+                            Toast.makeText(this, "No new values entered", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        BrowserCookieVaultStore.updateOAuthMeta(this, entry.id, obj);
+                        Toast.makeText(this, "Encrypted OAuth/keys updated for " + entry.domain, Toast.LENGTH_SHORT).show();
+                        showManageSavedCookieVaultSheet();
+                    } catch (SecurityException se) {
+                        Toast.makeText(this, "Keystore unavailable (fail-closed)", Toast.LENGTH_LONG).show();
+                    } catch (Throwable t) {
+                        Toast.makeText(this, "Could not save: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private EditText vaultInput(String hint, boolean secret) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setTextColor(getColor(R.color.ocean_ink));
+        et.setHintTextColor(getColor(R.color.ocean_muted));
+        et.setTextSize(12.5f);
+        et.setSingleLine(true);
+        et.setBackgroundResource(R.drawable.auth_field_background);
+        int p = (int) (10 * getResources().getDisplayMetrics().density);
+        et.setPadding(p, p, p, p);
+        if (secret) {
+            et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        }
+        return et;
+    }
+
+    private static void putIfNotEmpty(org.json.JSONObject obj, String key, String raw) throws Exception {
+        String v = raw == null ? "" : raw.trim();
+        if (!v.isEmpty()) obj.put(key, v);
     }
 
     /**

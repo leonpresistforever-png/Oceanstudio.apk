@@ -153,6 +153,67 @@ public final class OceanLibraryStore {
         return record;
     }
 
+    /**
+     * Scans Ocean Terminal workspace directories (~, ~/projects, ~/assets) for
+     * PNG/JPG/WebP/OBJ/GLB/GLTF/STL/Luau assets and registers any new files into index.json
+     * (deduplicated by SHA-256) so Terminal creations appear automatically in Library & Playground.
+     */
+    public int scanAndSyncWorkspace(Context context) {
+        if (context == null) return 0;
+        OceanPaths paths = new OceanPaths(context);
+        File[] roots = { paths.home(), new File(paths.home(), "projects"), new File(paths.home(), "assets") };
+        java.util.Set<String> knownSha = new java.util.HashSet<>();
+        java.util.Set<String> knownSrc = new java.util.HashSet<>();
+        for (JSONObject item : list("all")) {
+            String s = item.optString("sha256", "");
+            if (!s.isEmpty()) knownSha.add(s);
+            String sp = item.optString("sourcePath", "");
+            if (!sp.isEmpty()) knownSrc.add(sp);
+        }
+        int added = 0;
+        String libPath = root().getAbsolutePath();
+        for (File dir : roots) {
+            if (dir == null || !dir.isDirectory()) continue;
+            added += scanDir(dir, libPath, 0, knownSha, knownSrc);
+        }
+        return added;
+    }
+
+    private int scanDir(File dir, String libPath, int depth, java.util.Set<String> knownSha, java.util.Set<String> knownSrc) {
+        if (depth > 3) return 0;
+        String abs = dir.getAbsolutePath();
+        if (abs.equals(libPath) || abs.startsWith(libPath + File.separator)) return 0;
+        String dName = dir.getName();
+        if (dName.startsWith(".") || "node_modules".equals(dName) || "usr".equals(dName)) return 0;
+        File[] children = dir.listFiles();
+        if (children == null) return 0;
+        int added = 0;
+        for (File f : children) {
+            if (f.isDirectory()) {
+                added += scanDir(f, libPath, depth + 1, knownSha, knownSrc);
+                continue;
+            }
+            if (!f.isFile() || f.length() == 0 || f.length() > 32L * 1024L * 1024L) continue;
+            String cat = categorize(f.getName());
+            if ("other".equals(cat)) continue;
+            if (knownSrc.contains(f.getAbsolutePath())) continue;
+            try {
+                byte[] bytes = readAll(f);
+                String sha = sha256Hex(bytes);
+                if (knownSha.contains(sha)) {
+                    knownSrc.add(f.getAbsolutePath());
+                    continue;
+                }
+                JSONArray tags = new JSONArray().put("terminal-sync").put(cat);
+                save(f, f.getName(), cat, tags);
+                knownSha.add(sha);
+                knownSrc.add(f.getAbsolutePath());
+                added++;
+            } catch (Throwable ignored) {}
+        }
+        return added;
+    }
+
     public boolean delete(String id) {
         synchronized (LOCK) {
             JSONArray existing = readIndexArray();

@@ -125,17 +125,31 @@ public final class OceanAgentRunner {
                             if (decision == null) throw new IOException("The local model has no verified provider route. Reconnect it in Local Models.");
                         }
                         if (decision == null) {
-                            decision = smartRouter.selectRoute(activeConns, false, false, true);
+                            android.content.SharedPreferences routePrefs = context.getSharedPreferences("ocean_agent_route", Context.MODE_PRIVATE);
+                            String preferredProvider = routePrefs.getString("preferred_provider_id", "");
+                            decision = smartRouter.selectRoute(activeConns, false, false, true,
+                                    preferredProvider.isEmpty() ? null : preferredProvider, false);
+                            String preferredModel = routePrefs.getString("preferred_model", "");
+                            if (decision != null && !preferredProvider.isEmpty()
+                                    && preferredProvider.equalsIgnoreCase(decision.connection.providerId)
+                                    && !preferredModel.isEmpty()) {
+                                decision = new SmartRouter.RouteDecision(decision.connection, preferredModel, decision.rationale);
+                            }
                         }
 
                         if (decision != null && decision.connection.strategy == AuthStrategy.OFFICIAL_CLI) {
                             status(callback, decision.rationale);
-                            File filesDir = context.getFilesDir();
-                            OfficialCliAdapter adapter = null;
-                            if ("antigravity".equals(decision.connection.providerId)) adapter = new AntigravityCliAdapter(filesDir);
-                            else if ("kimi".equals(decision.connection.providerId)) adapter = new KimiCliAdapter(filesDir);
-                            else if ("openai".equals(decision.connection.providerId)) adapter = new CodexCliAdapter(filesDir);
-                            else if ("anthropic".equals(decision.connection.providerId)) adapter = new ClaudeCodeCliAdapter(filesDir);
+                            File toolsDir = new File(context.getFilesDir(), "usr/bin");
+                            OfficialCliAdapter adapter = providerExecutionEngine.resolveCliAdapter(decision.connection.providerId);
+                            if (adapter == null) {
+                                if ("antigravity".equals(decision.connection.providerId)
+                                        || "antigravity_ide".equals(decision.connection.providerId)
+                                        || "antigravity_20".equals(decision.connection.providerId)) {
+                                    adapter = new AntigravityCliAdapter(toolsDir);
+                                } else if ("kimi".equals(decision.connection.providerId)) adapter = new KimiCliAdapter(toolsDir);
+                                else if ("openai".equals(decision.connection.providerId)) adapter = new CodexCliAdapter(toolsDir);
+                                else if ("anthropic".equals(decision.connection.providerId)) adapter = new ClaudeCodeCliAdapter(toolsDir);
+                            }
 
                             if (adapter != null && adapter.isInstalled()) {
                                 StringBuilder cliOutput = new StringBuilder();
@@ -165,10 +179,17 @@ public final class OceanAgentRunner {
                                     || decision.connection.strategy == AuthStrategy.OFFICIAL_OAUTH
                                     || decision.connection.strategy == AuthStrategy.GATEWAY
                                     || decision.connection.strategy == AuthStrategy.LOCAL)) {
+                                if (decision.connection.scopes != null && decision.connection.scopes.contains("session:cookie")) {
+                                    throw new IOException("Browser session cookies for " + decision.connection.providerId
+                                            + " cannot run chat completions. Add an API key (Bearer) or use Direct Connect OAuth.");
+                                }
                                 if (decision.connection.strategy == AuthStrategy.GATEWAY)
                                     studio.ocean.app.providers.gateway.OceanGatewayManager.get(context).ensureReady();
                                 String tokenOrKey = credentialVault.retrieve(decision.connection.credentialRef);
-                                config = new OceanModelConfig(decision.connection.strategy == AuthStrategy.GATEWAY ? "gateway" : decision.connection.providerId,
+                                String mappedProvider = decision.connection.strategy == AuthStrategy.GATEWAY
+                                        ? "gateway"
+                                        : ProviderExecutionEngine.normalizeModelConfigProvider(decision.connection.providerId);
+                                config = new OceanModelConfig(mappedProvider,
                                         decision.selectedModel, tokenOrKey != null ? tokenOrKey : "",
                                         decision.connection.strategy == AuthStrategy.GATEWAY ? studio.ocean.app.providers.gateway.OceanGatewayManager.get(context).baseUrl() : decision.connection.baseUrl);
                             } else {

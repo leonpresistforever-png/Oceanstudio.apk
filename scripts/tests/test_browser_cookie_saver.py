@@ -67,7 +67,7 @@ def test_xml_and_contracts():
     assert_true("fallback_session_" in eng and "browser_saved_cookie_" in eng, "testConnection handles cookie/session refs")
     assert_true("session:cookie" in eng and "session:bearer" in eng, "testConnection distinguishes cookie vs bearer sessions")
     assert_true("SessionCookieFallback.verifyLive" in eng, "testConnection verifies tool/cookie providers live instead of OceanModelConfig")
-    assert_true('configProvider = "custom";' in eng, "OpenAI-compatible providers route to 'custom' OceanModelConfig")
+    assert_true('normalizeModelConfigProvider(' in eng and 'return "custom";' in eng, "OpenAI-compatible providers route to 'custom' OceanModelConfig")
 
     agy = (JAVA / "providers/cli/AntigravityCliAdapter.java").read_text(encoding="utf-8")
     assert_true("agy login --no-browser" in agy, "AntigravityCliAdapter provides agy login --no-browser")

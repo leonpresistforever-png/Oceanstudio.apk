@@ -1325,9 +1325,24 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         linkedHint.setTextColor(0xFF0F766E);
         linkedHint.setTextSize(11f);
         linkedHint.setPadding(0, (int) (4 * density), 0, (int) (6 * density));
+        Runnable applyPrefillOAuthMeta = () -> {
+            String sid = linkedSavedSessionId[0];
+            if (sid == null || sid.isEmpty()) return;
+            String rawMeta = BrowserCookieVaultStore.getDecryptedOAuthMeta(this, sid);
+            if (rawMeta == null || rawMeta.trim().isEmpty()) return;
+            try {
+                org.json.JSONObject mo = new org.json.JSONObject(rawMeta);
+                if (!mo.optString("client_id", "").isEmpty()) oauthClientIdField.input.setText(mo.optString("client_id"));
+                if (!mo.optString("client_secret", "").isEmpty()) oauthClientSecretField.input.setText(mo.optString("client_secret"));
+                if (!mo.optString("authorize_url", "").isEmpty()) oauthAuthUrlField.input.setText(mo.optString("authorize_url"));
+                if (!mo.optString("token_url", "").isEmpty()) oauthTokenUrlField.input.setText(mo.optString("token_url"));
+                if (!mo.optString("scope", "").isEmpty()) oauthScopesField.input.setText(mo.optString("scope"));
+            } catch (Throwable ignored) {}
+        };
         if (prefill != null) {
-            linkedHint.setText("✓ Linked encrypted browser session: " + prefill.domain + " (no copy-paste needed)");
+            linkedHint.setText("✓ Linked encrypted browser session: " + prefill.domain + " · " + prefill.sealedFieldsSummary());
             linkedHint.setVisibility(View.VISIBLE);
+            applyPrefillOAuthMeta.run();
         } else {
             linkedHint.setVisibility(View.GONE);
         }
@@ -1344,8 +1359,8 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
 
             for (BrowserCookieVaultStore.SavedEntry entry : savedSessions) {
                 Button chip = createSecondaryButton(
-                        "● " + entry.domain + "  (" + entry.cookieCount + " cookies sealed)", density);
-                chip.setTextSize(11.5f);
+                        "● " + entry.domain + "  (" + entry.sealedFieldsSummary() + ")", density);
+                chip.setTextSize(11f);
                 chip.setOnClickListener(v -> {
                     nameField.input.setText(entry.displayServiceName());
                     loginField.input.setText(entry.loginUrl.isEmpty() ? entry.origin : entry.loginUrl);
@@ -1353,7 +1368,8 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
                     verifyEditedManually[0] = true;
                     verifyField.input.setText(entry.currentUrl.isEmpty() ? entry.origin : entry.currentUrl);
                     linkedSavedSessionId[0] = entry.id;
-                    linkedHint.setText("✓ Linked encrypted browser session: " + entry.domain + " (no copy-paste needed)");
+                    applyPrefillOAuthMeta.run();
+                    linkedHint.setText("✓ Linked encrypted browser session: " + entry.domain + " · " + entry.sealedFieldsSummary());
                     linkedHint.setVisibility(View.VISIBLE);
                 });
                 savedPickerBox.addView(chip);
@@ -1870,10 +1886,13 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
         }
 
         if (!adapter.isInstalled()) {
+            String details = "agy".equals(desc.officialCliName)
+                    ? "Note: Google's 'agy' CLI binary is not currently bundled in Oceanstudio-packages.\nUse Direct Connect (Full Account OAuth) above — Antigravity's gateway profile was updated to fix the JETBRAINS 400 / project provisioning errors — or enter a Gemini API key below."
+                    : "Install via Ocean Packages:\n  ocean-pkg install " + desc.officialCliName;
             OceanModal.create(this)
                     .setTitle("CLI Not Found")
                     .setExplanation("The official CLI ('" + desc.officialCliName + "') was not detected in PATH or the app tools prefix.")
-                    .setDetailsText("Install via Ocean Packages:\n  ocean-pkg install " + desc.officialCliName)
+                    .setDetailsText(details)
                     .setPositiveButton("Use API Key", v -> showApiKeyDialog(desc, null))
                     .setNegativeButton("Cancel", null)
                     .show();
@@ -2024,6 +2043,14 @@ public final class ProvidersConnectActivity extends AppCompatActivity {
             return;
         }
         boolean hasTemplateCookieVerify = tmpl != null && !tmpl.verifyUrlCookie.isEmpty();
+        if (tmpl != null && tmpl.verifyUrlCookie.isEmpty() && !tmpl.verifyUrlBearer.isEmpty()) {
+            String hint = "groq".equalsIgnoreCase(tmpl.id)
+                    ? "Groq requires a gsk_… API key from console.groq.com/keys (browser cookies cannot verify api.groq.com). Use API Key mode instead."
+                    : tmpl.name + " requires a Bearer / API Token rather than browser cookies. Use API Key mode instead.";
+            Toast.makeText(this, hint, Toast.LENGTH_LONG).show();
+            showApiKeyDialog(desc, null);
+            return;
+        }
         final String verifyTarget = hasTemplateCookieVerify
                 ? tmpl.verifyUrlCookie
                 : (!saved.currentUrl.isEmpty() ? saved.currentUrl : saved.origin);

@@ -47,9 +47,20 @@ public final class ProviderExecutionEngine {
         this.credentialVault = new CredentialVault(this.context);
     }
 
+    public static String normalizeModelConfigProvider(String providerId) {
+        if (providerId == null) return "custom";
+        String id = providerId.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("google".equals(id) || "anthropic".equals(id) || "openai".equals(id)
+                || "custom".equals(id) || "local".equals(id) || "gateway".equals(id)) {
+            return id;
+        }
+        return "custom";
+    }
+
     public OfficialCliAdapter resolveCliAdapter(String providerId) {
         File toolsDir = new File(context.getFilesDir(), "usr/bin");
-        if ("antigravity".equals(providerId) || "google".equals(providerId)) {
+        if ("antigravity".equals(providerId) || "antigravity_ide".equals(providerId)
+                || "antigravity_20".equals(providerId) || "google".equals(providerId)) {
             return new AntigravityCliAdapter(toolsDir);
         } else if ("kimi".equals(providerId)) {
             return new KimiCliAdapter(toolsDir);
@@ -141,10 +152,17 @@ public final class ProviderExecutionEngine {
             }
         } else {
             // API_KEY, CUSTOM_ENDPOINT, DIRECT_OAUTH, DEVICE_CODE
+            if (conn.scopes != null && conn.scopes.contains("session:cookie")) {
+                callback.onError("Browser session cookies cannot run chat completions for " + conn.providerId
+                        + ". Enter an API key (Bearer) or connect via OAuth.");
+                return;
+            }
             String secret = conn.credentialRef != null ? credentialVault.retrieve(conn.credentialRef) : "";
             try {
                 if (conn.strategy == AuthStrategy.GATEWAY) studio.ocean.app.providers.gateway.OceanGatewayManager.get(context).ensureReady();
-                OceanModelConfig config = new OceanModelConfig(conn.strategy == AuthStrategy.GATEWAY ? "gateway" : conn.providerId,
+                String mappedProvider = conn.strategy == AuthStrategy.GATEWAY
+                        ? "gateway" : normalizeModelConfigProvider(conn.providerId);
+                OceanModelConfig config = new OceanModelConfig(mappedProvider,
                         conn.selectedModel, secret != null ? secret : "", conn.strategy == AuthStrategy.GATEWAY
                         ? studio.ocean.app.providers.gateway.OceanGatewayManager.get(context).baseUrl() : conn.baseUrl);
                 OceanAgentConversation convo = new OceanAgentConversation(config.provider, config.model);
@@ -276,6 +294,12 @@ public final class ProviderExecutionEngine {
                     if (verifyUrl == null || verifyUrl.trim().isEmpty()) {
                         verifyUrl = conn.baseUrl != null ? conn.baseUrl.trim() : "";
                     }
+                    if (isCookieScope && studio.ocean.app.providers.auth.SessionCookieFallback.isBearerOnlyApiUrl(verifyUrl)) {
+                        String hint = "groq".equalsIgnoreCase(conn.providerId)
+                                ? "Groq API requires a gsk_… API key from console.groq.com/keys (browser cookies cannot verify api.groq.com)."
+                                : "This API endpoint rejects browser cookies. Disconnect and reconnect using Bearer / API Token.";
+                        throw new IOException(hint);
+                    }
                     String vJsonKey = tmpl != null ? tmpl.verifyJsonKey : "";
                     String vHtmlMarker = tmpl != null ? tmpl.verifyHtmlMarker : "";
                     studio.ocean.app.providers.auth.SessionCookieFallback.VerifyResult vr =
@@ -325,12 +349,7 @@ public final class ProviderExecutionEngine {
                     mainHandler.post(callback::onSuccess);
                     return;
                 }
-                String configProvider = conn.providerId;
-                if (!"google".equals(configProvider) && !"anthropic".equals(configProvider)
-                        && !"openai".equals(configProvider) && !"custom".equals(configProvider)
-                        && !"local".equals(configProvider) && !"gateway".equals(configProvider)) {
-                    configProvider = "custom";
-                }
+                String configProvider = normalizeModelConfigProvider(conn.providerId);
                 OceanModelConfig config = new OceanModelConfig(configProvider, conn.selectedModel, apiKey, conn.baseUrl);
                 new OceanAgentConversation(config.provider, config.model).testConnection(body -> sendHttp(config, body, 15));
                 mainHandler.post(callback::onSuccess);

@@ -1276,6 +1276,89 @@ public class MainActivity extends AppCompatActivity {
         });
         sheet.addView(optByok);
 
+        // Live synced connected providers & models
+        try {
+            java.util.List<studio.ocean.app.providers.model.ProviderConnection> allConns =
+                    new studio.ocean.app.providers.state.ProviderConnectionStore(this).listAll();
+            android.content.SharedPreferences routePrefs = getSharedPreferences("ocean_agent_route", MODE_PRIVATE);
+            String lockedProv = routePrefs.getString("preferred_provider_id", "");
+            String lockedModel = routePrefs.getString("preferred_model", "");
+            java.util.List<studio.ocean.app.providers.model.ProviderConnection> chatConns = new java.util.ArrayList<>();
+            java.util.List<String> toolNames = new java.util.ArrayList<>();
+            for (studio.ocean.app.providers.model.ProviderConnection c : allConns) {
+                if (c.status != studio.ocean.app.providers.model.ConnectionStatus.CONNECTED) continue;
+                if (studio.ocean.app.providers.router.SmartRouter.isChatCapable(c)) {
+                    chatConns.add(c);
+                } else {
+                    toolNames.add(c.providerId);
+                }
+            }
+            if (!chatConns.isEmpty()) {
+                TextView connHeader = new TextView(this);
+                connHeader.setText("CONNECTED PROVIDERS & MODELS (" + chatConns.size() + ")");
+                connHeader.setTextSize(11f);
+                connHeader.setTypeface(null, Typeface.BOLD);
+                connHeader.setTextColor(getColor(R.color.ocean_text_tertiary));
+                connHeader.setPadding(0, dp(12), 0, dp(4));
+                sheet.addView(connHeader);
+                for (studio.ocean.app.providers.model.ProviderConnection c : chatConns) {
+                    String modelId = (c.selectedModel != null && !c.selectedModel.isEmpty()) ? c.selectedModel : "default";
+                    boolean isLocked = c.providerId.equalsIgnoreCase(lockedProv) && (lockedModel.isEmpty() || lockedModel.equals(modelId));
+                    TextView row = new TextView(this);
+                    row.setText(c.providerId + " · " + modelId + (isLocked ? "  ✓" : ""));
+                    row.setTextColor(getColor(R.color.ocean_text_primary));
+                    row.setTextSize(13.5f);
+                    row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                    row.setBackgroundResource(R.drawable.settings_row_background);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.bottomMargin = dp(4);
+                    row.setLayoutParams(lp);
+                    row.setOnClickListener(v -> {
+                        routePrefs.edit()
+                                .putString("preferred_provider_id", c.providerId)
+                                .putString("preferred_model", modelId)
+                                .apply();
+                        updateTopModelChip();
+                        Toast.makeText(this, "Switched to " + c.providerId + " · " + modelId, Toast.LENGTH_SHORT).show();
+                        if (dialogRef[0] != null) dialogRef[0].dismiss();
+                    });
+                    sheet.addView(row);
+                    if (c.models != null && c.models.size() > 1) {
+                        int shown = 0;
+                        for (studio.ocean.app.providers.model.ModelDescriptor md : c.models) {
+                            if (md == null || md.id == null || md.id.equals(modelId)) continue;
+                            if (++shown > 4) break;
+                            boolean mLocked = c.providerId.equalsIgnoreCase(lockedProv) && md.id.equals(lockedModel);
+                            TextView mRow = new TextView(this);
+                            mRow.setText("   ↳ " + md.id + (mLocked ? "  ✓" : ""));
+                            mRow.setTextColor(getColor(R.color.ocean_text_secondary));
+                            mRow.setTextSize(12.5f);
+                            mRow.setPadding(dp(12), dp(7), dp(12), dp(7));
+                            mRow.setOnClickListener(v -> {
+                                routePrefs.edit()
+                                        .putString("preferred_provider_id", c.providerId)
+                                        .putString("preferred_model", md.id)
+                                        .apply();
+                                updateTopModelChip();
+                                Toast.makeText(this, "Switched to " + c.providerId + " · " + md.id, Toast.LENGTH_SHORT).show();
+                                if (dialogRef[0] != null) dialogRef[0].dismiss();
+                            });
+                            sheet.addView(mRow);
+                        }
+                    }
+                }
+            }
+            if (!toolNames.isEmpty()) {
+                int provToolCount = studio.ocean.app.providers.ProviderTemplateRegistry.listConnectedTools(this).size();
+                TextView toolsInfo = new TextView(this);
+                toolsInfo.setText("Connected tools active: " + String.join(", ", toolNames) + " (" + provToolCount + " tools)");
+                toolsInfo.setTextSize(11.5f);
+                toolsInfo.setTextColor(0xFF0F766E);
+                toolsInfo.setPadding(0, dp(8), 0, dp(2));
+                sheet.addView(toolsInfo);
+            }
+        } catch (Throwable ignored) {}
+
         TextView presetsHeader = new TextView(this);
         presetsHeader.setText("MODEL PRESETS");
         presetsHeader.setTextSize(11f);
@@ -1302,6 +1385,12 @@ public class MainActivity extends AppCompatActivity {
             lp.bottomMargin = dp(4);
             row.setLayoutParams(lp);
             row.setOnClickListener(v -> {
+                if ("auto".equals(preset[0])) {
+                    getSharedPreferences("ocean_agent_route", MODE_PRIVATE).edit()
+                            .remove("preferred_provider_id")
+                            .remove("preferred_model")
+                            .apply();
+                }
                 selectModelPreset(preset[0], preset[1]);
                 if (dialogRef[0] != null) dialogRef[0].dismiss();
             });
@@ -1347,16 +1436,23 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (Throwable ignored) {}
 
-        // Use SmartRouter over verified CONNECTED provider connections only.
+        // Use SmartRouter over verified CONNECTED chat-capable provider connections only.
         try {
             java.util.List<studio.ocean.app.providers.model.ProviderConnection> conns = new studio.ocean.app.providers.state.ProviderConnectionStore(this).listAll();
+            android.content.SharedPreferences routePrefs = getSharedPreferences("ocean_agent_route", MODE_PRIVATE);
+            String preferredProvider = routePrefs.getString("preferred_provider_id", "");
+            String preferredModel = routePrefs.getString("preferred_model", "");
             studio.ocean.app.providers.router.SmartRouter.RouteDecision decision =
-                    new studio.ocean.app.providers.router.SmartRouter().selectRoute(conns, false, false, true);
+                    new studio.ocean.app.providers.router.SmartRouter().selectRoute(
+                            conns, false, false, true,
+                            preferredProvider.isEmpty() ? null : preferredProvider, false);
             if (decision != null) {
                 studio.ocean.app.providers.model.ProviderConnection active = decision.connection;
-                String modelStr = decision.selectedModel != null && !decision.selectedModel.isEmpty()
-                        ? decision.selectedModel
-                        : (active.displayAccount != null && !active.displayAccount.isEmpty() ? active.displayAccount : active.providerId);
+                String modelStr = (!preferredProvider.isEmpty() && preferredProvider.equalsIgnoreCase(active.providerId) && !preferredModel.isEmpty())
+                        ? preferredModel
+                        : (decision.selectedModel != null && !decision.selectedModel.isEmpty()
+                                ? decision.selectedModel
+                                : (active.displayAccount != null && !active.displayAccount.isEmpty() ? active.displayAccount : active.providerId));
                 if (sub != null) sub.setText((active.strategy == studio.ocean.app.providers.model.AuthStrategy.LOCAL ? "Local · " : "Cloud · ") + modelStr);
                 if (modelBtn != null) modelBtn.setText(modelStr);
                 return;

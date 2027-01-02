@@ -475,10 +475,22 @@ public final class OceanStudio3DActivity extends Activity {
   }
 
   void openImporter(){
-    Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");
-    i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"model/gltf-binary","model/gltf+json","model/obj","application/octet-stream","application/json","text/plain","image/*"});
-    i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
-    startActivityForResult(i,REQ_IMPORT);
+    new Thread(() -> new studio.ocean.app.library.OceanLibraryStore(this).scanAndSyncWorkspace(this), "studio3d-lib-sync").start();
+    String[] opts = {"Device Files (GLB / OBJ / PNG)", "Ocean Library (Synced from Terminal)"};
+    new AlertDialog.Builder(this)
+        .setTitle("Import Asset into 3D Studio")
+        .setItems(opts, (d, which) -> {
+          if (which == 1) {
+            startActivity(new Intent(this, studio.ocean.app.library.OceanLibraryActivity.class));
+          } else {
+            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");
+            i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"model/gltf-binary","model/gltf+json","model/obj","application/octet-stream","application/json","text/plain","image/*"});
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+            startActivityForResult(i,REQ_IMPORT);
+          }
+        })
+        .setNegativeButton("Cancel", null)
+        .show();
   }
 
   @Override protected void onActivityResult(int request,int result,Intent data){

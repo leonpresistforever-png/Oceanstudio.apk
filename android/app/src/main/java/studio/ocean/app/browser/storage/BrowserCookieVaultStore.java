@@ -83,6 +83,12 @@ public final class BrowserCookieVaultStore {
         public final List<String> cookieNames;
         public final boolean hasOAuthMeta;
         public final boolean hasSessionJson;
+        public final boolean hasClientId;
+        public final boolean hasClientSecret;
+        public final boolean hasAuthToken;
+        public final boolean hasRedirectUri;
+        public final boolean hasEndpoints;
+        public final boolean hasCsrf;
         public final String vaultRef;
         public final String oauthMetaRef;
 
@@ -98,6 +104,28 @@ public final class BrowserCookieVaultStore {
                           boolean hasSessionJson,
                           @NonNull String vaultRef,
                           @NonNull String oauthMetaRef) {
+            this(id, origin, domain, loginUrl, currentUrl, capturedAtMs, cookieCount, cookieNames,
+                    hasOAuthMeta, hasSessionJson, hasOAuthMeta, false, false, false, false, false, vaultRef, oauthMetaRef);
+        }
+
+        public SavedEntry(@NonNull String id,
+                          @NonNull String origin,
+                          @NonNull String domain,
+                          @NonNull String loginUrl,
+                          @NonNull String currentUrl,
+                          long capturedAtMs,
+                          int cookieCount,
+                          @NonNull List<String> cookieNames,
+                          boolean hasOAuthMeta,
+                          boolean hasSessionJson,
+                          boolean hasClientId,
+                          boolean hasClientSecret,
+                          boolean hasAuthToken,
+                          boolean hasRedirectUri,
+                          boolean hasEndpoints,
+                          boolean hasCsrf,
+                          @NonNull String vaultRef,
+                          @NonNull String oauthMetaRef) {
             this.id = id;
             this.origin = origin;
             this.domain = domain;
@@ -108,8 +136,33 @@ public final class BrowserCookieVaultStore {
             this.cookieNames = Collections.unmodifiableList(new ArrayList<>(cookieNames));
             this.hasOAuthMeta = hasOAuthMeta;
             this.hasSessionJson = hasSessionJson;
+            this.hasClientId = hasClientId;
+            this.hasClientSecret = hasClientSecret;
+            this.hasAuthToken = hasAuthToken;
+            this.hasRedirectUri = hasRedirectUri;
+            this.hasEndpoints = hasEndpoints;
+            this.hasCsrf = hasCsrf;
             this.vaultRef = vaultRef;
             this.oauthMetaRef = oauthMetaRef;
+        }
+
+        public String sealedFieldsSummary() {
+            List<String> parts = new ArrayList<>();
+            if (cookieCount > 0) parts.add("Cookies (" + cookieCount + ")");
+            if (hasClientId) parts.add("Client ID ✓");
+            if (hasClientSecret) parts.add("Client Secret ✓");
+            if (hasAuthToken) parts.add("Auth Token ✓");
+            if (hasRedirectUri) parts.add("Redirect URI ✓");
+            if (hasEndpoints) parts.add("Endpoints ✓");
+            if (hasCsrf) parts.add("CSRF ✓");
+            if (hasSessionJson) parts.add("Session JSON ✓");
+            if (parts.isEmpty()) return "Metadata only";
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < parts.size(); i++) {
+                if (i > 0) sb.append(" · ");
+                sb.append(parts.get(i));
+            }
+            return sb.toString();
         }
 
         public JSONObject toMetadataJson() throws Exception {
@@ -126,6 +179,12 @@ public final class BrowserCookieVaultStore {
                     .put("cookie_names", namesArr)
                     .put("has_oauth_meta", hasOAuthMeta)
                     .put("has_session_json", hasSessionJson)
+                    .put("has_client_id", hasClientId)
+                    .put("has_client_secret", hasClientSecret)
+                    .put("has_auth_token", hasAuthToken)
+                    .put("has_redirect_uri", hasRedirectUri)
+                    .put("has_endpoints", hasEndpoints)
+                    .put("has_csrf", hasCsrf)
                     .put("vault_ref", vaultRef)
                     .put("oauth_meta_ref", oauthMetaRef);
         }
@@ -144,6 +203,7 @@ public final class BrowserCookieVaultStore {
                     if (!n.isEmpty()) names.add(n);
                 }
             }
+            boolean hasOAuth = o.optBoolean("has_oauth_meta", false);
             return new SavedEntry(
                     id,
                     o.optString("origin", "https://" + domain),
@@ -153,8 +213,14 @@ public final class BrowserCookieVaultStore {
                     o.optLong("captured_at_ms", 0L),
                     o.optInt("cookie_count", names.size()),
                     names,
-                    o.optBoolean("has_oauth_meta", false),
+                    hasOAuth,
                     o.optBoolean("has_session_json", false),
+                    o.optBoolean("has_client_id", hasOAuth),
+                    o.optBoolean("has_client_secret", false),
+                    o.optBoolean("has_auth_token", false),
+                    o.optBoolean("has_redirect_uri", false),
+                    o.optBoolean("has_endpoints", false),
+                    o.optBoolean("has_csrf", false),
                     o.optString("vault_ref", VAULT_COOKIE_PREFIX + id),
                     o.optString("oauth_meta_ref", VAULT_OAUTH_PREFIX + id)
             );
@@ -336,6 +402,12 @@ public final class BrowserCookieVaultStore {
 
         boolean hasOAuthMeta = existing != null && existing.hasOAuthMeta;
         boolean hasSessionJson = existing != null && existing.hasSessionJson;
+        boolean hasClientId = existing != null && existing.hasClientId;
+        boolean hasClientSecret = existing != null && existing.hasClientSecret;
+        boolean hasAuthToken = existing != null && existing.hasAuthToken;
+        boolean hasRedirectUri = existing != null && existing.hasRedirectUri;
+        boolean hasEndpoints = existing != null && existing.hasEndpoints;
+        boolean hasCsrf = existing != null && existing.hasCsrf;
         if (cleanOAuth != null) {
             String prevOAuth = existing != null ? vault.retrieve(oauthRef) : null;
             String mergedOAuth = mergeOAuthMeta(prevOAuth, cleanOAuth);
@@ -344,8 +416,17 @@ public final class BrowserCookieVaultStore {
                 changed = true;
                 try {
                     JSONObject mo = new JSONObject(mergedOAuth);
-                    hasOAuthMeta = !mo.optString("client_id", "").isEmpty()
-                            || !mo.optString("client_secret", "").isEmpty();
+                    hasClientId = !mo.optString("client_id", "").isEmpty();
+                    hasClientSecret = !mo.optString("client_secret", "").isEmpty();
+                    hasAuthToken = !mo.optString("access_token", "").isEmpty()
+                            || !mo.optString("id_token", "").isEmpty()
+                            || !mo.optString("authorization", "").isEmpty()
+                            || !mo.optString("refresh_token", "").isEmpty();
+                    hasRedirectUri = !mo.optString("redirect_uri", "").isEmpty();
+                    hasEndpoints = !mo.optString("authorize_url", "").isEmpty()
+                            || !mo.optString("token_url", "").isEmpty();
+                    hasCsrf = !mo.optString("csrf_token", "").isEmpty();
+                    hasOAuthMeta = hasClientId || hasClientSecret || hasAuthToken || hasEndpoints;
                     hasSessionJson = !mo.optString("session_json", "").isEmpty();
                 } catch (Throwable ignored) {}
             }
@@ -376,6 +457,12 @@ public final class BrowserCookieVaultStore {
                 cookieNames,
                 hasOAuthMeta,
                 hasSessionJson,
+                hasClientId,
+                hasClientSecret,
+                hasAuthToken,
+                hasRedirectUri,
+                hasEndpoints,
+                hasCsrf,
                 cookieRef,
                 oauthRef
         );
@@ -385,6 +472,58 @@ public final class BrowserCookieVaultStore {
             new OceanAuthJsonStore(app).sync();
         }
         return new SaveResult(true, rotated, updated);
+    }
+
+    /**
+     * Allows the user to attach or update OAuth client_id, client_secret, bearer token,
+     * authorize_url, token_url, redirect_uri, or scope directly inside Manage Saved Sessions,
+     * strictly sealed in Android Keystore AES-256-GCM CredentialVault.
+     */
+    public static boolean updateOAuthMeta(@NonNull Context ctx, @NonNull String entryId, @NonNull JSONObject incoming) {
+        Context app = ctx.getApplicationContext();
+        SavedEntry existing = findById(app, entryId);
+        if (existing == null) return false;
+        CredentialVault vault = new CredentialVault(app);
+        if (!vault.isAvailable()) {
+            throw new SecurityException("Android Keystore unavailable; refusing to save OAuth credentials.");
+        }
+        String prev = vault.retrieve(existing.oauthMetaRef);
+        String merged = mergeOAuthMeta(prev, incoming.toString());
+        if (merged == null || merged.trim().isEmpty()) return false;
+        vault.store(existing.oauthMetaRef, merged);
+        boolean hasClientId = existing.hasClientId;
+        boolean hasClientSecret = existing.hasClientSecret;
+        boolean hasAuthToken = existing.hasAuthToken;
+        boolean hasRedirectUri = existing.hasRedirectUri;
+        boolean hasEndpoints = existing.hasEndpoints;
+        boolean hasCsrf = existing.hasCsrf;
+        boolean hasSessionJson = existing.hasSessionJson;
+        try {
+            JSONObject mo = new JSONObject(merged);
+            hasClientId = !mo.optString("client_id", "").isEmpty();
+            hasClientSecret = !mo.optString("client_secret", "").isEmpty();
+            hasAuthToken = !mo.optString("access_token", "").isEmpty()
+                    || !mo.optString("id_token", "").isEmpty()
+                    || !mo.optString("authorization", "").isEmpty()
+                    || !mo.optString("refresh_token", "").isEmpty();
+            hasRedirectUri = !mo.optString("redirect_uri", "").isEmpty();
+            hasEndpoints = !mo.optString("authorize_url", "").isEmpty()
+                    || !mo.optString("token_url", "").isEmpty();
+            hasCsrf = !mo.optString("csrf_token", "").isEmpty();
+            hasSessionJson = !mo.optString("session_json", "").isEmpty();
+        } catch (Throwable ignored) {}
+        SavedEntry updated = new SavedEntry(
+                existing.id, existing.origin, existing.domain, existing.loginUrl, existing.currentUrl,
+                System.currentTimeMillis(), existing.cookieCount, existing.cookieNames,
+                hasClientId || hasClientSecret || hasAuthToken || hasEndpoints,
+                hasSessionJson, hasClientId, hasClientSecret, hasAuthToken, hasRedirectUri,
+                hasEndpoints, hasCsrf, existing.vaultRef, existing.oauthMetaRef
+        );
+        saveIndexEntry(app, updated);
+        if (OceanAuthJsonStore.isCookieMirrorEnabled(app)) {
+            new OceanAuthJsonStore(app).sync();
+        }
+        return true;
     }
 
     @Nullable
@@ -536,8 +675,8 @@ public final class BrowserCookieVaultStore {
     }
 
     /**
-     * Extracts OAuth client_id / client_secret (and associated scope/redirect_uri when present)
-     * from URL query or fragment parameters. Returns null when neither client_id nor client_secret appears.
+     * Extracts OAuth client_id, client_secret, auth tokens, endpoints, scope, and redirect_uri
+     * from URL query or fragment parameters. Returns null when none of those connection fields appear.
      */
     @Nullable
     public static String extractOAuthMetaFromUrl(@Nullable String url) {
@@ -549,14 +688,37 @@ public final class BrowserCookieVaultStore {
             collectParams(uri.getRawFragment(), params);
             String clientId = firstParam(params, "client_id", "clientId");
             String clientSecret = firstParam(params, "client_secret", "clientSecret");
-            if (clientId == null && clientSecret == null) return null;
+            String accessToken = firstParam(params, "access_token", "accessToken");
+            String idToken = firstParam(params, "id_token", "idToken");
+            String refreshToken = firstParam(params, "refresh_token", "refreshToken");
+            String authHeader = firstParam(params, "authorization", "auth_token");
+            String redirectUri = firstParam(params, "redirect_uri", "redirectUri");
+            String scope = firstParam(params, "scope");
+            String authorizeUrl = firstParam(params, "authorize_url", "authorization_endpoint");
+            String tokenUrl = firstParam(params, "token_url", "token_endpoint");
+            if (clientId == null && clientSecret == null && accessToken == null
+                    && idToken == null && refreshToken == null && authHeader == null
+                    && authorizeUrl == null && tokenUrl == null) {
+                return null;
+            }
             JSONObject obj = new JSONObject();
             if (clientId != null) obj.put("client_id", clientId);
             if (clientSecret != null) obj.put("client_secret", clientSecret);
-            String redirectUri = firstParam(params, "redirect_uri", "redirectUri");
+            if (accessToken != null) obj.put("access_token", accessToken);
+            if (idToken != null) obj.put("id_token", idToken);
+            if (refreshToken != null) obj.put("refresh_token", refreshToken);
+            if (authHeader != null) obj.put("authorization", authHeader);
             if (redirectUri != null) obj.put("redirect_uri", redirectUri);
-            String scope = firstParam(params, "scope");
             if (scope != null) obj.put("scope", scope);
+            if (authorizeUrl != null) obj.put("authorize_url", authorizeUrl);
+            if (tokenUrl != null) obj.put("token_url", tokenUrl);
+            if (authorizeUrl == null && (clientId != null || "code".equalsIgnoreCase(params.get("response_type")))) {
+                String path = uri.getPath() == null ? "" : uri.getPath();
+                if (path.toLowerCase(Locale.ROOT).contains("auth") || path.toLowerCase(Locale.ROOT).contains("oauth")) {
+                    String origin = extractOrigin(url);
+                    if (!origin.isEmpty()) obj.put("authorize_url", origin + path);
+                }
+            }
             return obj.toString();
         } catch (Throwable ignored) {
             return null;
